@@ -27,9 +27,22 @@ function extractText(message) {
 }
 
 /**
+ * Marca temporal del arranque del proceso. Cualquier mensaje cuyo
+ * messageTimestamp sea anterior a esto es backlog/history sync que
+ * Baileys entrega al conectar (mensajes que el propietario envio o
+ * recibio antes de que el bot estuviera vivo). Procesar ese backlog
+ * como si fuera nuevo causaria:
+ *   - activar modo humano para cada mensaje fromMe del pasado
+ *   - reenviar el menu a contactos viejos
+ *   - responder con horas/dias de retraso
+ * Por eso lo descartamos.
+ */
+const BOT_STARTED_AT = Date.now();
+
+/**
  * Registra el listener principal de mensajes entrantes. Aplica todos
  * los filtros obligatorios (grupos, canales, estados, mensajes propios,
- * mensajes vacios) antes de delegar al responseService.
+ * mensajes vacios, backlog historico) antes de delegar al responseService.
  */
 export function registerMessageHandler(sock) {
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
@@ -53,6 +66,11 @@ async function processMessage(sock, rawMessage) {
   if (isStatusJid(jid)) return;
   if (isNewsletterJid(jid)) return;
   if (isBroadcastJid(jid)) return;
+
+  const messageTimestampMs = Number(rawMessage.messageTimestamp) * 1000;
+  if (messageTimestampMs && messageTimestampMs < BOT_STARTED_AT) {
+    return;
+  }
 
   if (rawMessage.key?.fromMe) {
     const messageId = rawMessage.key.id;
