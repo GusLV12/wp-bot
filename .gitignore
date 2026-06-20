@@ -1,0 +1,109 @@
+# =============================================================================
+# Dependencias y artefactos de build
+# =============================================================================
+node_modules/
+dist/
+build/
+coverage/
+.cache/
+.pnpm-store/
+
+
+# =============================================================================
+# 🚨 CRITICO - SECRETOS - NUNCA SUBIR A GIT 🚨
+# -----------------------------------------------------------------------------
+# Si cualquiera de estos archivos llega a un repo publico (o incluso uno
+# privado mal compartido), las consecuencias son INMEDIATAS y GRAVES.
+# Revisa SIEMPRE `git status` antes de cada commit.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# 🔴 auth/ - Sesion activa de WhatsApp (Baileys)
+# -----------------------------------------------------------------------------
+# Contiene creds.json, pre-keys y session keys. Es la "identidad digital"
+# completa de tu sesion de WhatsApp.
+#
+# RIESGO si se filtra: cualquiera que descargue estos archivos puede
+# hacerse pasar por TI en WhatsApp: leer tus chats, enviar mensajes,
+# acceder a grupos. Equivalente a entregar tu telefono desbloqueado.
+#
+# Mitigacion si pasa: WhatsApp -> Dispositivos vinculados -> cerrar la
+# sesion del bot INMEDIATAMENTE desde el celular.
+auth/
+
+# -----------------------------------------------------------------------------
+# 🔴 .env - Variables de entorno con datos personales
+# -----------------------------------------------------------------------------
+# Contiene tu numero, URLs personales (CV, GitHub, LinkedIn) y, en el
+# futuro, API keys de IA (OpenAI, Azure OpenAI, Gemini).
+#
+# RIESGO si se filtra: doxxing (tu numero queda publico), abuso de
+# API keys (cargos en tu factura), suplantacion de identidad.
+#
+# Si necesitas compartir la estructura del archivo, usa `.env.example`
+# (que SI se commitea) con valores placeholder.
+.env
+.env.local
+.env.*.local
+.env.production
+.env.development
+
+# -----------------------------------------------------------------------------
+# 🔴 Llaves criptograficas y certificados
+# -----------------------------------------------------------------------------
+# Incluye .pem de SSH (ej. tu oil.pem de la VM de Azure), certificados
+# TLS, llaves PGP, archivos PKCS.
+#
+# RIESGO si se filtra: acceso remoto total a tus servidores, suplantacion
+# de identidad firmada, intercepcion de trafico cifrado.
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+
+# =============================================================================
+# 🟡 SENSIBLE - PII (informacion personal de terceros)
+# -----------------------------------------------------------------------------
+# Estos archivos contienen datos de OTRAS personas, no tuyos. Subirlos
+# no te perjudica a TI directamente, pero es una violacion de privacidad
+# de tus contactos y, dependiendo de tu jurisdiccion, puede tener
+# implicaciones legales (GDPR, LFPDPPP en Mexico, etc.).
+# =============================================================================
+
+# data/*.json contiene telefonos, nombres y MENSAJES TEXTUALES de las
+# personas que te escribieron al bot. Los archivos se autogeneran vacios
+# en el primer arranque (ver fileUtils.readJson), por eso no es necesario
+# commitearlos como semilla.
+data/*.json
+
+
+# =============================================================================
+# Logs, OS, editores y temporales - higiene del repo
+# =============================================================================
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+logs/
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editores e IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Backups y archivos temporales
+*.bak
+*.backup
+*.orig
+*.tmp

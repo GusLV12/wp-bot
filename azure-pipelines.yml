@@ -1,0 +1,131 @@
+# =============================================================================
+# WhatsApp Personal Developer Assistant - Azure DevOps Pipeline
+# =============================================================================
+# Pipeline CI/CD para Azure DevOps. Construye el proyecto con Node.js + pnpm,
+# valida sintaxis, empaqueta el artefacto y lo despliega a un Azure App Service
+# for Linux (Node 20).
+#
+# IMPORTANTE - persistencia:
+# Baileys guarda las credenciales de sesion en `auth/` y los datos del bot en
+# `data/`. El filesystem de App Service NO es persistente entre reinicios para
+# rutas fuera de /home. Para que el bot no pierda la sesion ni los JSON al
+# reiniciar, monta Azure Files en /home/site/persistent y apunta hacia ahi
+# AUTH_FOLDER, CONTACTS_FILE, UNKNOWN_CONTACTS_FILE y CONVERSATIONS_FILE via
+# Application Settings del App Service. Ver README seccion "Despliegue Azure".
+# =============================================================================
+
+trigger:
+  branches:
+    include:
+      - main
+
+pr:
+  branches:
+    include:
+      - main
+
+variables:
+  nodeVersion: '20.x'
+  pnpmVersion: '9'
+  # Definir en Azure DevOps (Pipelines > Library > Variable groups o inline):
+  #   azureSubscription      -> nombre del Service Connection a Azure
+  #   appServiceName         -> nombre del App Service destino
+  #   resourceGroup          -> grupo de recursos del App Service
+  vmImage: 'ubuntu-latest'
+
+stages:
+  # ---------------------------------------------------------------------------
+  - stage: Build
+    displayName: 'Build & validar'
+    jobs:
+      - job: BuildJob
+        displayName: 'Instalar dependencias y validar'
+        pool:
+          vmImage: $(vmImage)
+        steps:
+          - task: NodeTool@0
+            displayName: 'Instalar Node.js $(nodeVersion)'
+            inputs:
+              versionSpec: $(nodeVersion)
+
+          - script: |
+              npm install -g pnpm@$(pnpmVersion)
+              pnpm --version
+            displayName: 'Instalar pnpm'
+
+          - task: Cache@2
+            displayName: 'Cache pnpm store'
+            inputs:
+              key: 'pnpm | "$(Agent.OS)" | pnpm-lock.yaml'
+              restoreKeys: |
+                pnpm | "$(Agent.OS)"
+              path: $(Pipeline.Workspace)/.pnpm-store
+
+          - script: |
+              pnpm config set store-dir $(Pipeline.Workspace)/.pnpm-store
+              pnpm install --frozen-lockfile
+            displayName: 'pnpm install'
+
+          - script: |
+              for f in $(find src -name "*.js"); do
+                node --check "$f" || { echo "Sintaxis invalida en $f"; exit 1; }
+              done
+              echo "Sintaxis OK en todos los archivos"
+            displayName: 'Validar sintaxis (node --check)'
+
+          - script: |
+              mkdir -p $(Build.ArtifactStagingDirectory)/app
+              # Copiar solo lo necesario para ejecutar en produccion
+              cp -r src package.json pnpm-lock.yaml $(Build.ArtifactStagingDirectory)/app/
+              # Carpetas vacias necesarias en runtime (se montaran sobre Azure Files)
+              mkdir -p $(Build.ArtifactStagingDirectory)/app/auth
+              mkdir -p $(Build.ArtifactStagingDirectory)/app/data
+              echo "[]" > $(Build.ArtifactStagingDirectory)/app/data/contacts.json
+              echo "[]" > $(Build.ArtifactStagingDirectory)/app/data/unknownContacts.json
+              echo "{}" > $(Build.ArtifactStagingDirectory)/app/data/conversations.json
+            displayName: 'Preparar paquete'
+
+          - task: ArchiveFiles@2
+            displayName: 'Empaquetar a zip'
+            inputs:
+              rootFolderOrFile: $(Build.ArtifactStagingDirectory)/app
+              includeRootFolder: false
+              archiveType: zip
+              archiveFile: $(Build.ArtifactStagingDirectory)/wp-bot-$(Build.BuildId).zip
+              replaceExistingArchive: true
+
+          - task: PublishPipelineArtifact@1
+            displayName: 'Publicar artefacto'
+            inputs:
+              targetPath: $(Build.ArtifactStagingDirectory)/wp-bot-$(Build.BuildId).zip
+              artifact: wp-bot
+              publishLocation: pipeline
+
+  # ---------------------------------------------------------------------------
+  - stage: Deploy
+    displayName: 'Deploy a Azure App Service'
+    dependsOn: Build
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: DeployJob
+        displayName: 'Desplegar a App Service'
+        environment: 'production'
+        pool:
+          vmImage: $(vmImage)
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: current
+                  artifact: wp-bot
+
+                - task: AzureWebApp@1
+                  displayName: 'Desplegar zip al App Service'
+                  inputs:
+                    azureSubscription: $(azureSubscription)
+                    appType: webAppLinux
+                    appName: $(appServiceName)
+                    resourceGroupName: $(resourceGroup)
+                    package: $(Pipeline.Workspace)/wp-bot/wp-bot-$(Build.BuildId).zip
+                    runtimeStack: 'NODE|20-lts'
+                    startUpCommand: 'npm install -g pnpm@$(pnpmVersion) && pnpm install --prod --frozen-lockfile && node src/index.js'
