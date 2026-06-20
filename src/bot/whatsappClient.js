@@ -18,7 +18,11 @@ export async function createWhatsAppClient() {
     auth: state,
     logger: logger.child({ module: 'baileys' }),
     printQRInTerminal: false,
-    markOnlineOnConnect: false
+    markOnlineOnConnect: false,
+    // Bug conocido de Baileys 6.x: la query inicial fetchProps a veces
+    // tarda mas del default (60s) y arroja "Timed Out" aunque la conexion
+    // este sana. Subimos el timeout a 5 min para silenciar el falso error.
+    defaultQueryTimeoutMs: 5 * 60 * 1000
   });
 
   return { sock, saveCreds };
