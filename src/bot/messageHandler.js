@@ -2,11 +2,38 @@ import { logger, safeErrorFields } from '../utils/logger.js';
 import { isGroupJid, isStatusJid, isNewsletterJid, isBroadcastJid } from '../utils/phoneUtils.js';
 import { handleIncomingMessage } from '../services/responseService.js';
 import { wasSentByBot } from '../services/botSentTracker.js';
-import { activateHumanMode } from '../services/humanModeService.js';
-import { appendHistory } from '../services/conversationService.js';
+import { reserveMessage, completeMessage } from '../services/conversationService.js';
+import { extractInteractiveRowId } from '../services/interactiveMenuService.js';
+import { env } from '../config/env.js';
 import { withLock } from '../utils/mutex.js';
 import { associateIdentities, resolveIdentity } from '../services/identityService.js';
 import { checkOperationalGuard } from '../config/operationalData.js';
+import { normalizeMessageContent } from 'baileys';
+
+const NON_MANUAL_CONTENT = new Set([
+  'protocolMessage', 'reactionMessage', 'encReactionMessage', 'pollUpdateMessage',
+  'senderKeyDistributionMessage', 'messageContextInfo', 'deviceSentMessage'
+]);
+
+function unwrapManualContent(message) {
+  let content = message;
+  for (let i = 0; i < 5; i++) {
+    content = normalizeMessageContent(content);
+    if (!content || typeof content !== 'object' || Array.isArray(content)) return null;
+    if (!content.deviceSentMessage?.message) return content;
+    content = content.deviceSentMessage.message;
+  }
+  return null;
+}
+
+function hasManualContent(content) {
+  if (!content) return false;
+  return Object.entries(content).some(([key, value]) => {
+    if (value == null || NON_MANUAL_CONTENT.has(key)) return false;
+    if (key === 'conversation') return typeof value === 'string' && value.trim().length > 0;
+    return key.endsWith('Message') && typeof value === 'object' && !Array.isArray(value);
+  });
+}
 
 /**
  * Extrae el texto plano de un mensaje de Baileys, soportando los
@@ -89,13 +116,17 @@ async function processMessage(sock, rawMessage) {
   await checkOperationalGuard();
 
   if (rawMessage.key?.fromMe) {
+    const content = unwrapManualContent(rawMessage.message);
+    if (!hasManualContent(content)) return;
     const messageId = rawMessage.key.id;
     if (await wasSentByBot(messageId)) return;
     const phone = await resolveIdentity(sock, rawMessage.key);
-    const text = extractText(rawMessage).trim();
+    const extracted = extractText({ message: content });
+    const text = typeof extracted === 'string' ? extracted.trim() : '';
     await withLock(`incoming:${phone}`, async () => {
-      await activateHumanMode(phone);
-      if (text) await appendHistory(phone, 'owner', text);
+      const result = await reserveMessage(phone, { id: messageId, kind: 'manual', text,
+        selection: Object.keys(content).sort().join(','), until: new Date(Date.now() + env.humanModeMinutes * 60_000).toISOString() });
+      if (result.status === 'conflict' || result.status === 'missing-id') logger.warn('Intervención manual requiere revisión por ID ambiguo o ausente');
     });
     return;
   }
@@ -109,6 +140,13 @@ async function processMessage(sock, rawMessage) {
 
   logger.info({ timestamp: timestamp.toISOString() }, 'Mensaje entrante recibido');
 
+  const receipt = await reserveMessage(phone, { id: rawMessage.key.id, kind: 'incoming', text,
+    selection: extractInteractiveRowId(rawMessage) });
+  if (receipt.status !== 'reserved') {
+    if (receipt.status !== 'duplicate') logger.warn('Mensaje requiere revisión por ID ambiguo o ausente');
+    return;
+  }
+
   await handleIncomingMessage(sock, {
     jid,
     phone,
@@ -117,4 +155,5 @@ async function processMessage(sock, rawMessage) {
     rawMessage,
     timestamp
   });
+  await completeMessage(phone, receipt.key, receipt.fingerprint);
 }

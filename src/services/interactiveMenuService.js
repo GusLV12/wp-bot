@@ -18,15 +18,13 @@ import {
 
 /**
  * Servicio dedicado a los menus interactivos clickeables (listas de
- * WhatsApp) con fallback automatico a texto plano.
+ * WhatsApp) con alternativa de texto plano.
  *
  * Baileys puede enviar mensajes de tipo "list message", pero el
  * soporte real depende de la version de WhatsApp del receptor: en
  * algunos dispositivos el mensaje llega vacio, no se renderiza, o el
- * envio falla directamente. Por eso este servicio NUNCA asume que el
- * menu interactivo funciono: lo intenta, y si algo falla (excepcion,
- * flag deshabilitado, o el cliente no soporta listas) cae al texto
- * plano de menuTemplates.js, que es compatible con cualquier cliente.
+ * envio falla directamente. Un error de envío no confirma si hubo entrega,
+ * por lo que no se reenvía automáticamente una alternativa de texto.
  */
 
 const MENU_BUILDERS = {
@@ -38,7 +36,7 @@ const MENU_BUILDERS = {
 
 /**
  * Envia un menu hibrido: intenta primero la version interactiva
- * (lista clickeable) y, si falla o esta deshabilitada, envia el
+ * (lista clickeable) y, si no se puede construir o esta deshabilitada, envia el
  * fallback de texto plano. Retorna { mode: 'interactive' | 'fallback' }.
  */
 export async function sendHybridMenu(sock, jid, menuKey, identity = jidToPhone(jid)) {
@@ -48,17 +46,17 @@ export async function sendHybridMenu(sock, jid, menuKey, identity = jidToPhone(j
   }
 
   if (env.enableInteractiveMenu) {
+    let interactivePayload;
     try {
-      const interactivePayload = builder.interactive();
+      interactivePayload = builder.interactive();
+    } catch (error) {
+      logger.warn({ menuKey, ...safeErrorFields(error) }, 'No se pudo preparar el menú interactivo; usando texto');
+    }
+    if (interactivePayload) {
       await sendMessage(sock, jid, interactivePayload);
       await markInteractiveMenuSent(identity);
       logger.info({ menuKey }, 'Menú interactivo enviado correctamente');
       return { mode: 'interactive' };
-    } catch (error) {
-      logger.warn(
-        { menuKey, ...safeErrorFields(error) },
-        'Falló el envío del menú interactivo, usando fallback de texto'
-      );
     }
   } else {
     logger.debug({ menuKey }, 'Menú interactivo deshabilitado por configuración, usando fallback de texto');

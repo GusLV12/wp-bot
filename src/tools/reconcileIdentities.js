@@ -63,6 +63,14 @@ function combineConversations(conversations, lid, phone, canonical, now) {
   const active = records.filter((item) => item.state === 'HUMAN_MODE' && date(item.humanModeUntil) > now)
     .sort((a, b) => date(b.humanModeUntil) - date(a.humanModeUntil))[0];
   const merged = { ...records.find((item) => item !== preferred), ...preferred, ...latest };
+  const receipts = {};
+  for (const record of records) for (const [key, receipt] of Object.entries(record.messageReceipts || {})) {
+    if (receipts[key] && JSON.stringify(receipts[key]) !== JSON.stringify(receipt)) {
+      throw new Error('Los registros de mensajes coinciden con datos distintos; conserva ambos conjuntos y revisa el conflicto');
+    }
+    receipts[key] = receipt;
+  }
+  if (records.some((record) => record.messageReceipts !== undefined)) merged.messageReceipts = receipts;
   if (active) {
     merged.state = 'HUMAN_MODE';
     merged.humanModeUntil = active.humanModeUntil;

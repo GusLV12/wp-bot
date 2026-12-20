@@ -191,6 +191,31 @@ export async function restoreBackup(snapshot, output, config = env, hooks = {}) 
         if (!hooks.acceptIdentityRollback) throw new Error(`No se pueden confirmar las identidades actuales: ${error.message}; revisa y conserva los datos o usa --accept-identity-rollback explícitamente`);
       }
     }
+    // La restauración no debe borrar recibos posteriores al respaldo sin una
+    // decisión explícita: volverían a procesarse mensajes ya atendidos.
+    let currentConversations;
+    try {
+      let pointer;
+      let pointerExists = false;
+      try { pointer = JSON.parse(await readFile(config.datasetPointerFile, 'utf8')); pointerExists = true; }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (pointerExists && (!pointer || pointer.version !== 1 || !isAbsolute(pointer.files?.conversationsFile || ''))) throw new Error('Referencia de conversaciones inválida');
+      if (!pointerExists && config.initMarkerFile) {
+        try { await readFile(config.initMarkerFile, 'utf8'); throw new Error('Falta la referencia activa'); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+      }
+      const path = pointer?.files?.conversationsFile || config.conversationsFile;
+      if (!path || (pointer && !isAbsolute(path))) throw new Error('Referencia de conversaciones inválida');
+      const content = await readFile(path, 'utf8');
+      validate('conversations.json', content);
+      currentConversations = { path, content };
+      const current = JSON.parse(content);
+      const saved = JSON.parse(raw['conversations.json']);
+      const receipts = (data) => Object.fromEntries(Object.entries(data).filter(([, value]) => value.messageReceipts && Object.keys(value.messageReceipts).length).map(([key, value]) => [key, value.messageReceipts]));
+      if (!hooks.acceptMessageRollback && JSON.stringify(receipts(current)) !== JSON.stringify(receipts(saved))) throw new Error('Los registros de mensajes difieren del respaldo');
+    } catch (error) {
+      if (!hooks.acceptMessageRollback) throw new Error(`No se pueden confirmar los registros de mensajes: ${error.message}; conserva los datos o usa --accept-message-rollback explícitamente`);
+    }
     const destination = resolve(output);
     const pointerPath = await realOrResolved(config.datasetPointerFile);
     if (within(await realOrResolved(snapshot), pointerPath) || within(await realOrResolved(destination), pointerPath)) throw new Error('La referencia no puede sobrescribir el respaldo ni el conjunto restaurado');
@@ -231,7 +256,8 @@ export async function restoreBackup(snapshot, output, config = env, hooks = {}) 
       backupEchoCount: incremental ? incrementalResult.backupCount : new Set(JSON.parse(raw['botSentMessages.json'])).size,
       currentEchoCount: incremental ? incrementalResult.currentCount : currentEcho?.currentCount ?? null,
       restoredEchoCount: incremental ? incrementalResult.restoredCount : new Set(JSON.parse(restored['botSentMessages.json'])).size,
-      ...(hooks.acceptIdentityRollback ? { acceptIdentityRollback: true } : {}) }));
+      ...(hooks.acceptIdentityRollback ? { acceptIdentityRollback: true } : {}),
+      ...(hooks.acceptMessageRollback ? { acceptMessageRollback: true } : {}) }));
     if (hooks.beforeCommit) await hooks.beforeCommit();
     const currentStagedInfo = await lstat(destination, { bigint: true });
     if (!currentStagedInfo.isDirectory() || currentStagedInfo.isSymbolicLink() || currentStagedInfo.dev !== stagedInfo.dev || currentStagedInfo.ino !== stagedInfo.ino) throw new Error('El directorio preparado cambió');
@@ -264,6 +290,7 @@ export async function restoreBackup(snapshot, output, config = env, hooks = {}) 
       }
     }
     if (currentIdentities && await readFile(currentIdentities.path, 'utf8') !== currentIdentities.content) throw new Error('Las identidades actuales cambiaron durante la recuperación');
+    if (currentConversations && await readFile(currentConversations.path, 'utf8') !== currentConversations.content) throw new Error('Las conversaciones actuales cambiaron durante la recuperación');
     if (config.initMarkerFile) {
       let confirmedMarker;
       try { confirmedMarker = await readFile(config.initMarkerFile, 'utf8'); }
@@ -295,16 +322,18 @@ async function main() {
   const args = process.argv.slice(3);
   const snapshotOnly = args.includes('--snapshot-only');
   const acceptIdentityRollback = args.includes('--accept-identity-rollback');
+  const acceptMessageRollback = args.includes('--accept-message-rollback');
   if (snapshotOnly && (command !== 'restore' || args.filter((arg) => arg === '--snapshot-only').length !== 1)) throw new Error('Opción --snapshot-only inválida');
   if (acceptIdentityRollback && (command !== 'restore' || args.filter((arg) => arg === '--accept-identity-rollback').length !== 1)) throw new Error('Opción --accept-identity-rollback inválida');
-  const options = argumentsFor(args.filter((arg) => arg !== '--snapshot-only' && arg !== '--accept-identity-rollback'));
+  if (acceptMessageRollback && (command !== 'restore' || args.filter((arg) => arg === '--accept-message-rollback').length !== 1)) throw new Error('Opción --accept-message-rollback inválida');
+  const options = argumentsFor(args.filter((arg) => arg !== '--snapshot-only' && arg !== '--accept-identity-rollback' && arg !== '--accept-message-rollback'));
   if (command === 'backup' && options['--output'] && !options['--snapshot']) {
     console.log(`Respaldo creado: ${await createBackup(options['--output'])}`);
   } else if (command === 'verify' && options['--snapshot'] && !options['--output']) {
     await readVerifiedBackup(options['--snapshot']);
     console.log('Los datos y particiones del respaldo tienen integridad y estructura válidas.');
   } else if (command === 'restore' && options['--snapshot'] && options['--output']) {
-    const result = await restoreBackup(options['--snapshot'], options['--output'], env, { snapshotOnly, acceptIdentityRollback });
+    const result = await restoreBackup(options['--snapshot'], options['--output'], env, { snapshotOnly, acceptIdentityRollback, acceptMessageRollback });
     console.log(`Referencia restaurada: ${result.pointer}. Conjunto nuevo: ${result.destination}`);
   } else throw new Error('Uso: recovery backup --output <carpeta-nueva> | verify --snapshot <respaldo> | restore --snapshot <respaldo> --output <carpeta-nueva>');
 }
