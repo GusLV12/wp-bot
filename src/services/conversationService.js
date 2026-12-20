@@ -1,7 +1,8 @@
 import { env } from '../config/env.js';
-import { readJson, writeJson } from '../utils/fileUtils.js';
+import { createOperationalCache } from '../utils/operationalCache.js';
 import { nowIso } from '../utils/dateUtils.js';
 import { withLock } from '../utils/mutex.js';
+import { assertNoContactTransaction } from './contactTransaction.js';
 
 const CONV_LOCK = 'service:conversations';
 
@@ -29,22 +30,26 @@ export const STATES = {
   HUMAN_MODE: 'HUMAN_MODE'
 };
 
-let conversationsCache = null;
+const conversationsCache = createOperationalCache('conversationsFile', () => env.conversationsFile);
+
+export function withConversationTransaction(fn) {
+  return withLock(CONV_LOCK, async () => {
+    try { return await fn(); }
+    finally { conversationsCache.invalidate(); }
+  });
+}
 
 async function loadConversations() {
-  if (!conversationsCache) {
-    conversationsCache = await readJson(env.conversationsFile, {});
-  }
-  return conversationsCache;
+  await assertNoContactTransaction(env);
+  return conversationsCache.load();
 }
 
 async function persist() {
-  await writeJson(env.conversationsFile, conversationsCache);
+  await conversationsCache.persist();
 }
 
-export async function getConversation(phone) {
-  const conversations = await loadConversations();
-  return conversations[phone] || null;
+export function getConversation(phone) {
+  return withLock(CONV_LOCK, async () => structuredClone((await loadConversations())[phone] || null));
 }
 
 export function getOrCreateConversation(phone) {
@@ -59,7 +64,7 @@ export function getOrCreateConversation(phone) {
       };
       await persist();
     }
-    return conversations[phone];
+    return structuredClone(conversations[phone]);
   });
 }
 
@@ -77,7 +82,7 @@ export function setState(phone, state) {
     conversations[phone].state = state;
     conversations[phone].updatedAt = nowIso();
     await persist();
-    return conversations[phone];
+    return structuredClone(conversations[phone]);
   });
 }
 
@@ -95,7 +100,7 @@ export function appendHistory(phone, from, message) {
     conversations[phone].history.push({ from, message, timestamp: nowIso() });
     conversations[phone].updatedAt = nowIso();
     await persist();
-    return conversations[phone];
+    return structuredClone(conversations[phone]);
   });
 }
 
@@ -112,10 +117,47 @@ export function markInteractiveMenuSent(phone) {
     }
     conversations[phone].lastInteractiveMenuSentAt = nowIso();
     await persist();
-    return conversations[phone];
+    return structuredClone(conversations[phone]);
   });
 }
 
-export async function getAllConversations() {
-  return loadConversations();
+export function setHumanMode(phone, until) {
+  return withLock(CONV_LOCK, async () => {
+    const conversations = await loadConversations();
+    const conversation = conversations[phone] ||= {
+      state: STATES.NEW_CONTACT, updatedAt: nowIso(), history: [], lastInteractiveMenuSentAt: null
+    };
+    if (conversation.state !== STATES.HUMAN_MODE) conversation.stateBeforeHuman = conversation.state;
+    conversation.state = STATES.HUMAN_MODE;
+    conversation.humanModeUntil = until;
+    conversation.updatedAt = nowIso();
+    await persist();
+  });
+}
+
+export function getHumanModeActive(phone, now = Date.now()) {
+  return withLock(CONV_LOCK, async () => {
+    const conversations = await loadConversations();
+    const conversation = conversations[phone];
+    if (!conversation) return false;
+    // Los registros anteriores no guardaban expiración ni el estado previo.
+    if (!conversation.humanModeUntil && conversation.state !== STATES.HUMAN_MODE) return false;
+    if (Date.parse(conversation.humanModeUntil) > now) return true;
+    conversation.humanModeUntil = null;
+    if (conversation.state === STATES.HUMAN_MODE) {
+      conversation.state = conversation.stateBeforeHuman || STATES.WAITING_REASON;
+    }
+    delete conversation.stateBeforeHuman;
+    conversation.updatedAt = nowIso();
+    await persist();
+    return false;
+  });
+}
+
+export function clearHumanMode(phone) {
+  return getHumanModeActive(phone, Infinity);
+}
+
+export function getAllConversations() {
+  return withLock(CONV_LOCK, async () => structuredClone(await loadConversations()));
 }

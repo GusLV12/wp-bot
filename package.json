@@ -6,17 +6,24 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "dev": "node --watch src/index.js"
+    "dev": "node --watch src/index.js",
+    "test": "node --test",
+    "reconcile": "node src/tools/reconcileIdentities.js",
+    "recovery": "node src/tools/dataRecovery.js",
+    "init-data": "node src/tools/initializeData.js",
+    "migrate-ids": "node src/tools/migrateEchoIds.js",
+    "recover-contact-transaction": "node src/tools/recoverContactTransaction.js",
+    "recover-operation": "node src/tools/recoverContactTransaction.js"
   },
   "engines": {
     "node": ">=20.0.0"
   },
   "license": "MIT",
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.9",
-    "dotenv": "^16.4.5",
-    "pino": "^9.4.0",
-    "pino-pretty": "^11.2.2",
+    "baileys": "7.2.4",
+    "dotenv": "^17.0.0",
+    "pino": "^9.6.0",
+    "pino-pretty": "^13.0.0",
     "qrcode-terminal": "^0.12.0"
   }
 }

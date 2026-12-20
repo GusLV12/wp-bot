@@ -9,9 +9,8 @@ const chains = new Map();
 export function withLock(key, fn) {
   const prev = chains.get(key) || Promise.resolve();
   const next = prev.then(fn, fn);
-  chains.set(
-    key,
-    next.catch(() => {})
-  );
+  const tail = next.catch(() => {});
+  chains.set(key, tail);
+  tail.then(() => { if (chains.get(key) === tail) chains.delete(key); });
   return next;
 }

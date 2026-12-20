@@ -1,7 +1,8 @@
 import { env } from '../config/env.js';
-import { logger } from '../utils/logger.js';
+import { logger, safeErrorFields } from '../utils/logger.js';
 import { sendMessage } from '../bot/sendMessage.js';
 import { markInteractiveMenuSent } from './conversationService.js';
+import { jidToPhone } from '../utils/phoneUtils.js';
 import {
   getMainInteractiveMenu,
   getWorkInteractiveMenu,
@@ -40,7 +41,7 @@ const MENU_BUILDERS = {
  * (lista clickeable) y, si falla o esta deshabilitada, envia el
  * fallback de texto plano. Retorna { mode: 'interactive' | 'fallback' }.
  */
-export async function sendHybridMenu(sock, jid, menuKey) {
+export async function sendHybridMenu(sock, jid, menuKey, identity = jidToPhone(jid)) {
   const builder = MENU_BUILDERS[menuKey];
   if (!builder) {
     throw new Error(`Menu desconocido: ${menuKey}`);
@@ -50,21 +51,21 @@ export async function sendHybridMenu(sock, jid, menuKey) {
     try {
       const interactivePayload = builder.interactive();
       await sendMessage(sock, jid, interactivePayload);
-      await markInteractiveMenuSent(jid.split('@')[0]);
-      logger.info({ jid, menuKey }, 'Menú interactivo enviado correctamente');
+      await markInteractiveMenuSent(identity);
+      logger.info({ menuKey }, 'Menú interactivo enviado correctamente');
       return { mode: 'interactive' };
     } catch (error) {
       logger.warn(
-        { jid, menuKey, error: error.message },
+        { menuKey, ...safeErrorFields(error) },
         'Falló el envío del menú interactivo, usando fallback de texto'
       );
     }
   } else {
-    logger.debug({ jid, menuKey }, 'Menú interactivo deshabilitado por configuración, usando fallback de texto');
+    logger.debug({ menuKey }, 'Menú interactivo deshabilitado por configuración, usando fallback de texto');
   }
 
   await sendMessage(sock, jid, { text: builder.fallback() });
-  logger.info({ jid, menuKey }, 'Menú fallback (texto) enviado correctamente');
+  logger.info({ menuKey }, 'Menú fallback (texto) enviado correctamente');
   return { mode: 'fallback' };
 }
 

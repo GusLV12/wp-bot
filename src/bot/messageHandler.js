@@ -1,9 +1,12 @@
-import { logger } from '../utils/logger.js';
-import { jidToPhone, isGroupJid, isStatusJid, isNewsletterJid, isBroadcastJid } from '../utils/phoneUtils.js';
+import { logger, safeErrorFields } from '../utils/logger.js';
+import { isGroupJid, isStatusJid, isNewsletterJid, isBroadcastJid } from '../utils/phoneUtils.js';
 import { handleIncomingMessage } from '../services/responseService.js';
 import { wasSentByBot } from '../services/botSentTracker.js';
 import { activateHumanMode } from '../services/humanModeService.js';
 import { appendHistory } from '../services/conversationService.js';
+import { withLock } from '../utils/mutex.js';
+import { associateIdentities, resolveIdentity } from '../services/identityService.js';
+import { checkOperationalGuard } from '../config/operationalData.js';
 
 /**
  * Extrae el texto plano de un mensaje de Baileys, soportando los
@@ -37,7 +40,7 @@ function extractText(message) {
  *   - responder con horas/dias de retraso
  * Por eso lo descartamos.
  */
-const BOT_STARTED_AT = Date.now();
+const BOT_STARTED_AT = Math.floor(Date.now() / 1000) * 1000;
 
 /**
  * Registra el listener principal de mensajes entrantes. Aplica todos
@@ -45,17 +48,29 @@ const BOT_STARTED_AT = Date.now();
  * mensajes vacios, backlog historico) antes de delegar al responseService.
  */
 export function registerMessageHandler(sock) {
-  sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
+  let active = true;
+  const onMapping = ({ lid, pn }) => {
+    return withLock('identity:dispatch', async () => { if (!active) return; await checkOperationalGuard(); return associateIdentities(lid, pn); })
+      .catch((error) => logger.error(safeErrorFields(error), 'Error asociando identidad LID/PN'));
+  };
+  const onMessages = async ({ messages, type }) => {
+    if (!active || type !== 'notify') return;
 
     for (const rawMessage of messages) {
       try {
-        await processMessage(sock, rawMessage);
+        await withLock('identity:dispatch', () => active ? processMessage(sock, rawMessage) : undefined);
       } catch (error) {
-        logger.error({ error: error.message }, 'Error procesando mensaje entrante');
+        logger.error(safeErrorFields(error), 'Error procesando mensaje entrante');
       }
     }
-  });
+  };
+  sock.ev.on('lid-mapping.update', onMapping);
+  sock.ev.on('messages.upsert', onMessages);
+  return () => {
+    active = false;
+    sock.ev.off('lid-mapping.update', onMapping);
+    sock.ev.off('messages.upsert', onMessages);
+  };
 }
 
 async function processMessage(sock, rawMessage) {
@@ -71,25 +86,28 @@ async function processMessage(sock, rawMessage) {
   if (messageTimestampMs && messageTimestampMs < BOT_STARTED_AT) {
     return;
   }
+  await checkOperationalGuard();
 
   if (rawMessage.key?.fromMe) {
     const messageId = rawMessage.key.id;
-    if (wasSentByBot(messageId)) return; // eco de un mensaje enviado por el bot
-    const phone = jidToPhone(jid);
+    if (await wasSentByBot(messageId)) return;
+    const phone = await resolveIdentity(sock, rawMessage.key);
     const text = extractText(rawMessage).trim();
-    activateHumanMode(phone);
-    if (text) await appendHistory(phone, 'owner', text);
+    await withLock(`incoming:${phone}`, async () => {
+      await activateHumanMode(phone);
+      if (text) await appendHistory(phone, 'owner', text);
+    });
     return;
   }
 
   const text = extractText(rawMessage).trim();
   if (!text) return; // ignorar mensajes vacios (ej. multimedia sin caption)
 
-  const phone = jidToPhone(jid);
+  const phone = await resolveIdentity(sock, rawMessage.key);
   const name = rawMessage.pushName || phone;
   const timestamp = new Date(Number(rawMessage.messageTimestamp) * 1000 || Date.now());
 
-  logger.info({ phone, name, text, timestamp: timestamp.toISOString() }, 'Mensaje entrante recibido');
+  logger.info({ timestamp: timestamp.toISOString() }, 'Mensaje entrante recibido');
 
   await handleIncomingMessage(sock, {
     jid,

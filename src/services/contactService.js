@@ -1,8 +1,10 @@
 import { env } from '../config/env.js';
-import { readJson, writeJson } from '../utils/fileUtils.js';
+import { createOperationalCache } from '../utils/operationalCache.js';
 import { nowIso } from '../utils/dateUtils.js';
 import { logger } from '../utils/logger.js';
 import { withLock } from '../utils/mutex.js';
+import { commitContactTransaction, assertNoContactTransaction } from './contactTransaction.js';
+import { withConversationTransaction, STATES } from './conversationService.js';
 
 const CONTACTS_LOCK = 'service:contacts';
 const UNKNOWN_LOCK = 'service:unknownContacts';
@@ -16,39 +18,37 @@ const UNKNOWN_LOCK = 'service:unknownContacts';
  * Ver README.md, seccion "Migracion a base de datos real".
  */
 
-let contactsCache = null;
-let unknownContactsCache = null;
+const contactsCache = createOperationalCache('contactsFile', () => env.contactsFile);
+const unknownContactsCache = createOperationalCache('unknownContactsFile', () => env.unknownContactsFile);
 
 async function loadContacts() {
-  if (!contactsCache) {
-    contactsCache = await readJson(env.contactsFile, []);
-  }
-  return contactsCache;
+  await assertNoContactTransaction(env);
+  return contactsCache.load();
 }
 
 async function loadUnknownContacts() {
-  if (!unknownContactsCache) {
-    unknownContactsCache = await readJson(env.unknownContactsFile, []);
-  }
-  return unknownContactsCache;
+  await assertNoContactTransaction(env);
+  return unknownContactsCache.load();
 }
 
 async function persistContacts() {
-  await writeJson(env.contactsFile, contactsCache);
+  await contactsCache.persist();
 }
 
 async function persistUnknownContacts() {
-  await writeJson(env.unknownContactsFile, unknownContactsCache);
+  await unknownContactsCache.persist();
 }
 
-export async function isKnownContact(phone) {
-  const contacts = await loadContacts();
-  return contacts.some((c) => c.phone === phone);
+export function isKnownContact(phone) {
+  return withLock(CONTACTS_LOCK, async () => (await loadContacts()).some((c) => c.phone === phone));
 }
 
-export async function getContact(phone) {
-  const contacts = await loadContacts();
-  return contacts.find((c) => c.phone === phone) || null;
+export function getContact(phone) {
+  return withLock(CONTACTS_LOCK, async () => structuredClone((await loadContacts()).find((c) => c.phone === phone) || null));
+}
+
+export function getUnknownContact(phone) {
+  return withLock(UNKNOWN_LOCK, async () => structuredClone((await loadUnknownContacts()).find((contact) => contact.phone === phone) || null));
 }
 
 export function addKnownContact({ phone, name }) {
@@ -57,7 +57,7 @@ export function addKnownContact({ phone, name }) {
     if (contacts.some((c) => c.phone === phone)) return;
     contacts.push({ phone, name, addedAt: nowIso(), leadData: {} });
     await persistContacts();
-    logger.info({ phone, name }, 'Contacto agregado a la lista de conocidos');
+    logger.info('Contacto agregado a la lista de conocidos');
   });
 }
 
@@ -75,11 +75,56 @@ export function getOrCreateUnknownContact({ phone, name, firstMessage }) {
       };
       unknownContacts.push(contact);
       await persistUnknownContacts();
-      logger.info({ phone, name }, 'Nuevo contacto desconocido registrado');
+      logger.info('Nuevo contacto desconocido registrado');
     }
 
-    return contact;
+    return structuredClone(contact);
   });
+}
+
+// Ambas listas se registran con una operación recuperable antes de enviar el menú.
+export function registerNewContact({ phone, name, firstMessage }, hooks = {}) {
+  if (typeof phone !== 'string' || !phone) throw new Error('Contacto inválido');
+  return withLock(CONTACTS_LOCK, () => withLock(UNKNOWN_LOCK, async () => {
+    const now = nowIso();
+    try {
+      await commitContactTransaction(env, {
+        contactsFile: (items) => items.some((item) => item.phone === phone) ? items : [...items, { phone, name, addedAt: now, leadData: {} }],
+        unknownContactsFile: (items) => items.some((item) => item.phone === phone) ? items : [...items, { phone, name, firstMessage, firstContactDate: now }]
+      }, hooks);
+    } finally {
+      contactsCache.invalidate();
+      unknownContactsCache.invalidate();
+    }
+  }));
+}
+
+// Historial entrante y datos extraídos se confirman mediante un solo diario.
+export function recordIncomingData(phone, text, parseLeadData, hooks = {}) {
+  if (typeof phone !== 'string' || !phone || typeof text !== 'string' || typeof parseLeadData !== 'function') throw new Error('Mensaje inválido');
+  return withLock(CONTACTS_LOCK, () => withConversationTransaction(async () => {
+    const now = nowIso();
+    let captured;
+    let state;
+    try {
+      await commitContactTransaction(env, {
+        contactsFile: (items, snapshots) => {
+          state = snapshots.conversationsFile[phone]?.state || STATES.NEW_CONTACT;
+          captured = parseLeadData(state, text);
+          const contact = items.find((item) => item.phone === phone);
+          if (contact && captured) contact.leadData = { ...(contact.leadData || {}), ...captured, updatedAt: now };
+          return items;
+        },
+        conversationsFile: (items) => {
+          const conversation = items[phone] ||= { state: STATES.NEW_CONTACT, updatedAt: now, history: [], lastInteractiveMenuSentAt: null };
+          conversation.history.push({ from: 'contact', message: text, timestamp: now });
+          conversation.updatedAt = now;
+          return items;
+        }
+      }, hooks, 'record-incoming');
+      return { state, captured };
+    } finally { contactsCache.invalidate(); }
+  }));
 }
 
 export function updateContactLeadData(phone, partial) {
@@ -89,10 +134,10 @@ export function updateContactLeadData(phone, partial) {
     if (!contact) return null;
     contact.leadData = { ...(contact.leadData || {}), ...partial, updatedAt: nowIso() };
     await persistContacts();
-    return contact;
+    return structuredClone(contact);
   });
 }
 
-export async function getAllContacts() {
-  return loadContacts();
+export function getAllContacts() {
+  return withLock(CONTACTS_LOCK, async () => structuredClone(await loadContacts()));
 }

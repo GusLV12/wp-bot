@@ -4,6 +4,7 @@
  */
 export function jidToPhone(jid) {
   if (!jid) return '';
+  if (jid.endsWith('@lid')) return `${jid.split('@')[0].split(':')[0]}@lid`;
   return jid.split('@')[0].split(':')[0];
 }
 

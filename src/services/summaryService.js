@@ -1,5 +1,5 @@
 import { env } from '../config/env.js';
-import { logger } from '../utils/logger.js';
+import { logger, safeErrorFields } from '../utils/logger.js';
 import { getAllContacts } from './contactService.js';
 import { getAllConversations, STATES } from './conversationService.js';
 import { sendMessage } from '../bot/sendMessage.js';
@@ -15,6 +15,7 @@ import { sendMessage } from '../bot/sendMessage.js';
 
 const HOUR_MS = 60 * 60 * 1000;
 let scheduled = false;
+let currentSocket = null;
 
 function nextRunDelay(targetHour) {
   const now = new Date();
@@ -121,13 +122,14 @@ async function sendSummary(sock) {
     }
 
     await sendMessage(sock, ownerJid, { text: summary });
-    logger.info({ ownerJid }, 'Resumen diario enviado');
+    logger.info('Resumen diario enviado');
   } catch (error) {
-    logger.error({ error: error.message }, 'Error enviando resumen diario');
+    logger.error(safeErrorFields(error), 'Error enviando resumen diario');
   }
 }
 
-export function scheduleDailySummary(sock) {
+export function scheduleDailySummary(sock, { schedule = setTimeout } = {}) {
+  currentSocket = sock;
   if (scheduled) return;
   if (env.dailySummaryHour < 0 || env.dailySummaryHour > 23) {
     logger.info('Resumen diario deshabilitado');
@@ -136,11 +138,16 @@ export function scheduleDailySummary(sock) {
   scheduled = true;
 
   const tick = async () => {
-    await sendSummary(sock);
-    setTimeout(tick, 24 * HOUR_MS);
+    if (currentSocket) await sendSummary(currentSocket);
+    else logger.warn('Resumen diario omitido: no hay socket disponible');
+    schedule(tick, 24 * HOUR_MS);
   };
 
   const delay = nextRunDelay(env.dailySummaryHour);
   logger.info({ hour: env.dailySummaryHour, runsInMs: delay }, 'Resumen diario agendado');
-  setTimeout(tick, delay);
+  schedule(tick, delay);
+}
+
+export function pauseDailySummary(sock) {
+  if (currentSocket === sock) currentSocket = null;
 }

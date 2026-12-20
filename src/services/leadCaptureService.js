@@ -78,14 +78,20 @@ const PARSERS_BY_STATE = {
   }
 };
 
-export async function captureLeadData(phone, state, text) {
+export function parseLeadData(state, text) {
   const parser = PARSERS_BY_STATE[state];
-  if (!parser) return;
+  if (!parser) return null;
 
   const data = parser(text);
-  if (Object.keys(data).length === 0) return;
+  if (Object.keys(data).length === 0) return null;
 
   data.category = state;
+  return data;
+}
+
+export async function captureLeadData(phone, state, text) {
+  const data = parseLeadData(state, text);
+  if (!data) return;
   await updateContactLeadData(phone, data);
-  logger.info({ phone, state, captured: Object.keys(data) }, 'Datos de lead capturados');
+  logger.info({ state, captured: Object.keys(data) }, 'Datos de lead capturados');
 }

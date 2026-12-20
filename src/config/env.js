@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { dirname, join } from 'node:path';
 
 function toBool(value, fallback) {
   if (value === undefined || value === null || value === '') return fallback;
@@ -8,6 +9,11 @@ function toBool(value, fallback) {
 function toInt(value, fallback) {
   const parsed = parseInt(value, 10);
   return Number.isNaN(parsed) ? fallback : parsed;
+}
+
+function positiveInt(value, fallback) {
+  const parsed = toInt(value, fallback);
+  return parsed > 0 ? parsed : fallback;
 }
 
 export const env = {
@@ -29,8 +35,15 @@ export const env = {
   contactsFile: process.env.CONTACTS_FILE || 'data/contacts.json',
   unknownContactsFile: process.env.UNKNOWN_CONTACTS_FILE || 'data/unknownContacts.json',
   conversationsFile: process.env.CONVERSATIONS_FILE || 'data/conversations.json',
+  botSentFile: process.env.BOT_SENT_FILE || join(dirname(process.env.CONVERSATIONS_FILE || 'data/conversations.json'), 'botSentMessages.json'),
+  botSentWarningCount: positiveInt(process.env.BOT_SENT_WARNING_COUNT, 100000),
+  botSentShardCacheBytes: positiveInt(process.env.BOT_SENT_SHARD_CACHE_BYTES, 4 * 1024 * 1024),
+  identitiesFile: process.env.IDENTITIES_FILE || join(dirname(process.env.CONVERSATIONS_FILE || 'data/conversations.json'), 'identities.json'),
+  datasetPointerFile: process.env.DATASET_POINTER_FILE || join(dirname(process.env.CONVERSATIONS_FILE || 'data/conversations.json'), 'activeDataset.json'),
+  initMarkerFile: process.env.INIT_MARKER_FILE || join(dirname(process.env.DATASET_POINTER_FILE || join(dirname(process.env.CONVERSATIONS_FILE || 'data/conversations.json'), 'activeDataset.json')), '.wp-bot-initialized.json'),
+  instanceLockFile: process.env.INSTANCE_LOCK_FILE || join(dirname(process.env.CONVERSATIONS_FILE || 'data/conversations.json'), 'wp-bot.lock'),
 
-  enableInteractiveMenu: toBool(process.env.ENABLE_INTERACTIVE_MENU, true),
+  enableInteractiveMenu: toBool(process.env.ENABLE_INTERACTIVE_MENU, false),
 
   aiProvider: process.env.AI_PROVIDER || 'none',
   openaiApiKey: process.env.OPENAI_API_KEY || '',

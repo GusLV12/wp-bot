@@ -19,12 +19,12 @@ export const INTENTS = {
 };
 
 const KEYWORDS = {
+  [INTENTS.HUMAN]: ['humano', 'persona real', 'hablar con una persona', 'hablar con gustavo', 'modo humano'],
   [INTENTS.GREETING]: ['hola', 'buenas', 'buenos dias', 'buenas tardes', 'buenas noches', 'hey', 'que tal'],
   [INTENTS.WORK]: ['trabajo', 'reclutamiento', 'vacante', 'oferta laboral', 'empleo', 'entrevista', 'reclutador'],
   [INTENTS.PROJECT]: ['proyecto', 'cotizacion', 'desarrollo', 'sistema', 'aplicacion', 'app'],
   [INTENTS.SUPPORT]: ['soporte', 'ayuda', 'error', 'falla', 'bug', 'problema'],
-  [INTENTS.PERSONAL]: ['personal', 'familiar', 'amigo', 'conocido'],
-  [INTENTS.HUMAN]: ['humano', 'persona real', 'hablar con gustavo', 'modo humano']
+  [INTENTS.PERSONAL]: ['personal', 'familiar', 'amigo', 'conocido']
 };
 
 const NUMERIC_OPTIONS = {

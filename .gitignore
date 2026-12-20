@@ -73,10 +73,12 @@ auth/
 # =============================================================================
 
 # data/*.json contiene telefonos, nombres y MENSAJES TEXTUALES de las
-# personas que te escribieron al bot. Los archivos se autogeneran vacios
-# en el primer arranque (ver fileUtils.readJson), por eso no es necesario
-# commitearlos como semilla.
+# personas que te escribieron al bot. Los archivos se inicializan de forma
+# explícita y no deben commitearse como semilla.
 data/*.json
+data/reconciliaciones/
+data/respaldos/
+data/wp-bot.lock
 
 
 # =============================================================================
@@ -107,3 +109,6 @@ desktop.ini
 *.backup
 *.orig
 *.tmp
+.echo-ids-*/
+*.antes-*.json
+*.contact-transaction.json

@@ -1,5 +1,5 @@
 import { logger } from '../utils/logger.js';
-import { isKnownContact, addKnownContact, getOrCreateUnknownContact } from './contactService.js';
+import { isKnownContact, registerNewContact, recordIncomingData } from './contactService.js';
 import {
   getOrCreateConversation,
   setState,
@@ -8,9 +8,10 @@ import {
 } from './conversationService.js';
 import { detectIntent, INTENTS } from './intentService.js';
 import { sendHybridMenu, extractInteractiveRowId } from './interactiveMenuService.js';
-import { isHumanModeActive } from './humanModeService.js';
-import { captureLeadData } from './leadCaptureService.js';
+import { isHumanModeActive, activateHumanMode } from './humanModeService.js';
+import { parseLeadData } from './leadCaptureService.js';
 import { sendMessage } from '../bot/sendMessage.js';
+import { withLock } from '../utils/mutex.js';
 
 const LEAD_STATES = new Set([STATES.WORK_LEAD, STATES.PROJECT_LEAD, STATES.TECH_SUPPORT]);
 import {
@@ -46,21 +47,21 @@ const STATE_TO_REPLY = {
  * }
  */
 export async function handleIncomingMessage(sock, incomingMessage) {
+  return withLock(`incoming:${incomingMessage.phone}`, () => processIncomingMessage(sock, incomingMessage));
+}
+
+async function processIncomingMessage(sock, incomingMessage) {
   const { jid, phone, name, text, rawMessage } = incomingMessage;
 
-  if (isHumanModeActive(phone)) {
-    logger.info({ phone }, 'Modo humano activo: se ignora el mensaje para respuesta automática');
+  if (await isHumanModeActive(phone)) {
+    logger.info('Modo humano activo: se ignora el mensaje para respuesta automática');
     await appendHistory(phone, 'contact', text);
     return;
   }
 
   const known = await isKnownContact(phone);
-  await appendHistory(phone, 'contact', text);
-
-  const conversationBefore = await getOrCreateConversation(phone);
-  if (LEAD_STATES.has(conversationBefore.state)) {
-    await captureLeadData(phone, conversationBefore.state, text);
-  }
+  const recorded = await recordIncomingData(phone, text, parseLeadData);
+  if (recorded.captured) logger.info({ state: recorded.state, captured: Object.keys(recorded.captured) }, 'Datos de lead capturados');
 
   if (!known) {
     await handleUnknownContact(sock, { jid, phone, name, text, rawMessage });
@@ -71,15 +72,14 @@ export async function handleIncomingMessage(sock, incomingMessage) {
 }
 
 async function handleUnknownContact(sock, { jid, phone, name, text, rawMessage }) {
-  await getOrCreateUnknownContact({ phone, name, firstMessage: text });
-  await addKnownContact({ phone, name });
+  await registerNewContact({ phone, name, firstMessage: text });
 
   const conversation = await getOrCreateConversation(phone);
 
   if (conversation.state === STATES.NEW_CONTACT) {
+    const result = await sendHybridMenu(sock, jid, 'main', phone);
     await setState(phone, STATES.WAITING_REASON);
-    const result = await sendHybridMenu(sock, jid, 'main');
-    logger.info({ phone, mode: result.mode }, 'Menú principal enviado a contacto nuevo');
+    logger.info({ mode: result.mode }, 'Menú principal enviado a contacto nuevo');
     return;
   }
 
@@ -90,8 +90,8 @@ async function handleKnownContact(sock, { jid, phone, text, rawMessage }) {
   const conversation = await getOrCreateConversation(phone);
 
   if (conversation.state === STATES.NEW_CONTACT) {
+    await sendHybridMenu(sock, jid, 'main', phone);
     await setState(phone, STATES.WAITING_REASON);
-    await sendHybridMenu(sock, jid, 'main');
     return;
   }
 
@@ -103,19 +103,24 @@ async function processIntentDrivenReply(sock, { jid, phone, text, rawMessage }) 
   const intent = detectIntent({ interactiveRowId, text });
 
   if (intent === INTENTS.UNKNOWN || intent === INTENTS.GREETING) {
-    await sendHybridMenu(sock, jid, 'main');
+    const conversation = await getOrCreateConversation(phone);
+    if (LEAD_STATES.has(conversation.state) && intent === INTENTS.UNKNOWN) {
+      await sendAndLog(sock, jid, phone, 'Gracias por la información. La revisaré y te responderé personalmente.');
+      return;
+    }
+    await sendHybridMenu(sock, jid, 'main', phone);
     return;
   }
 
   if (intent === INTENTS.HUMAN) {
-    await setState(phone, STATES.HUMAN_MODE);
+    await activateHumanMode(phone);
     await sendAndLog(sock, jid, phone, 'Te conectaré con una persona en breve.');
     return;
   }
 
   const state = INTENT_TO_STATE[intent];
   if (!state) {
-    await sendHybridMenu(sock, jid, 'main');
+    await sendHybridMenu(sock, jid, 'main', phone);
     return;
   }
 

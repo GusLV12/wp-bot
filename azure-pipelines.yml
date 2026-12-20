@@ -10,8 +10,11 @@
 # `data/`. El filesystem de App Service NO es persistente entre reinicios para
 # rutas fuera de /home. Para que el bot no pierda la sesion ni los JSON al
 # reiniciar, monta Azure Files en /home/site/persistent y apunta hacia ahi
-# AUTH_FOLDER, CONTACTS_FILE, UNKNOWN_CONTACTS_FILE y CONVERSATIONS_FILE via
+# AUTH_FOLDER, CONTACTS_FILE, UNKNOWN_CONTACTS_FILE, CONVERSATIONS_FILE y, si se
+# definen, BOT_SENT_FILE, IDENTITIES_FILE, DATASET_POINTER_FILE, INIT_MARKER_FILE e INSTANCE_LOCK_FILE via
 # Application Settings del App Service. Ver README seccion "Despliegue Azure".
+# Inicializar o adoptar datos explícitamente en el almacenamiento persistente
+# antes del primer arranque; nunca incluir semillas vacías en el paquete.
 # =============================================================================
 
 trigger:
@@ -76,13 +79,12 @@ stages:
           - script: |
               mkdir -p $(Build.ArtifactStagingDirectory)/app
               # Copiar solo lo necesario para ejecutar en produccion
-              cp -r src package.json pnpm-lock.yaml $(Build.ArtifactStagingDirectory)/app/
+              cp -r src package.json pnpm-lock.yaml pnpm-workspace.yaml $(Build.ArtifactStagingDirectory)/app/
               # Carpetas vacias necesarias en runtime (se montaran sobre Azure Files)
               mkdir -p $(Build.ArtifactStagingDirectory)/app/auth
               mkdir -p $(Build.ArtifactStagingDirectory)/app/data
-              echo "[]" > $(Build.ArtifactStagingDirectory)/app/data/contacts.json
-              echo "[]" > $(Build.ArtifactStagingDirectory)/app/data/unknownContacts.json
-              echo "{}" > $(Build.ArtifactStagingDirectory)/app/data/conversations.json
+              # No incluir semillas: la inicialización es explícita y la
+              # persistencia debe estar fuera del paquete de despliegue.
             displayName: 'Preparar paquete'
 
           - task: ArchiveFiles@2
