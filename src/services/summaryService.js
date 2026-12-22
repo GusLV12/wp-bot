@@ -4,6 +4,8 @@ import { getAllContacts } from './contactService.js';
 import { getAllConversations, STATES } from './conversationService.js';
 import { sendMessage } from '../bot/sendMessage.js';
 import { getOwnerJid } from './ownerNotifier.js';
+import { getPendingContacts, formatPending } from './ownerCommands.js';
+import { isBotPaused } from './botControl.js';
 
 /**
  * Resumen diario: a una hora configurable (DAILY_SUMMARY_HOUR) envia
@@ -51,7 +53,7 @@ function formatLead(contact) {
   return `  • ${contact.name} (${contact.phone})${detail}`;
 }
 
-async function buildSummary() {
+export async function buildSummary() {
   const today = new Date();
   const contacts = await getAllContacts();
   const conversations = await getAllConversations();
@@ -77,13 +79,23 @@ async function buildSummary() {
 
   const total = Object.values(buckets).reduce((n, arr) => n + arr.length, 0);
 
-  if (total === 0 && newToday.length === 0) {
+  // Recordatorio de quienes llevan un dia o mas sin respuesta del propietario.
+  const overdue = (await getPendingContacts()).filter(({ since }) => today - Date.parse(since) >= 24 * HOUR_MS);
+  const paused = await isBotPaused();
+
+  if (total === 0 && newToday.length === 0 && overdue.length === 0 && !paused) {
     return null;
   }
 
   const lines = [];
   lines.push('📊 *Resumen diario del asistente*');
   lines.push('');
+  if (paused) lines.push('⏸ El bot está en pausa. Escribe *activar* para que vuelva a responder.', '');
+  if (overdue.length) {
+    lines.push(`⏰ Sin contestar desde hace más de 24 h (${overdue.length}):`);
+    overdue.forEach((item) => lines.push(`  • ${formatPending(item)}`));
+    lines.push('');
+  }
   lines.push(`Contactos nuevos hoy: ${newToday.length}`);
   lines.push(`Conversaciones activas hoy: ${total}`);
   lines.push('');

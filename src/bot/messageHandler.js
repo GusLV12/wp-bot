@@ -7,7 +7,8 @@ import { extractInteractiveRowId } from '../services/interactiveMenuService.js';
 import { env } from '../config/env.js';
 import { withLock } from '../utils/mutex.js';
 import { associateIdentities, resolveIdentity, getLinkedPhone } from '../services/identityService.js';
-import { isIgnoredContact } from '../services/ignoredContacts.js';
+import { handleOwnerMessage, isOwnChat } from '../services/ownerCommands.js';
+import { isIgnoredContact, isOwnerPhone } from '../services/ignoredContacts.js';
 import { checkOperationalGuard } from '../config/operationalData.js';
 import { normalizeMessageContent, getInteractiveResponse } from 'baileys';
 
@@ -50,10 +51,22 @@ function extractText(message) {
     m.extendedTextMessage?.text ||
     m.imageMessage?.caption ||
     m.videoMessage?.caption ||
+    m.documentMessage?.caption ||
     m.listResponseMessage?.title ||
     getInteractiveResponse(message)?.text ||
     ''
   );
+}
+
+const MEDIA_LABELS = {
+  imageMessage: '[Imagen]', videoMessage: '[Video]', ptvMessage: '[Video]', audioMessage: '[Audio]',
+  documentMessage: '[Documento]', locationMessage: '[Ubicación]', contactMessage: '[Contacto]', contactsArrayMessage: '[Contactos]'
+};
+
+/** Etiqueta de un archivo sin texto. El archivo no se descarga: queda en el chat. */
+function getMediaLabel(content) {
+  const type = Object.keys(MEDIA_LABELS).find((key) => content?.[key]);
+  return type ? MEDIA_LABELS[type] : '';
 }
 
 /**
@@ -100,8 +113,8 @@ export function registerMessageHandler(sock) {
   };
 }
 
-async function isIgnored(key, phone) {
-  return isIgnoredContact([phone, key.remoteJid, key.remoteJidAlt, await getLinkedPhone(phone)]);
+async function getIdentifiers(key, phone) {
+  return [phone, key.remoteJid, key.remoteJidAlt, await getLinkedPhone(phone)];
 }
 
 async function processMessage(sock, rawMessage) {
@@ -124,8 +137,9 @@ async function processMessage(sock, rawMessage) {
     if (!hasManualContent(content)) return;
     const messageId = rawMessage.key.id;
     if (await wasSentByBot(messageId)) return;
+    if (isOwnChat(sock, rawMessage.key)) return handleOwnerMessage(sock, jid, extractText({ message: content }));
     const phone = await resolveIdentity(sock, rawMessage.key);
-    if (await isIgnored(rawMessage.key, phone)) return;
+    if (isIgnoredContact(await getIdentifiers(rawMessage.key, phone))) return;
     const extracted = extractText({ message: content });
     const text = typeof extracted === 'string' ? extracted.trim() : '';
     await withLock(`incoming:${phone}`, async () => {
@@ -138,12 +152,15 @@ async function processMessage(sock, rawMessage) {
 
   // Los chats con mensajes temporales envuelven el contenido.
   const message = { ...rawMessage, message: normalizeMessageContent(rawMessage.message) };
-  const text = extractText(message).trim();
-  if (!text) return; // ignorar mensajes vacios (ej. multimedia sin caption)
+  const written = extractText(message).trim();
+  const text = written || getMediaLabel(message.message);
+  if (!text) return; // stickers, reacciones y avisos del sistema
 
   const phone = await resolveIdentity(sock, rawMessage.key);
   // Antes de guardar nada: de un contacto ignorado no se conserva el mensaje.
-  if (await isIgnored(rawMessage.key, phone)) return;
+  const identifiers = await getIdentifiers(rawMessage.key, phone);
+  if (isOwnerPhone(identifiers)) return handleOwnerMessage(sock, jid, written);
+  if (isIgnoredContact(identifiers)) return;
   const name = rawMessage.pushName || phone;
   const timestamp = new Date(Number(rawMessage.messageTimestamp) * 1000 || Date.now());
 
@@ -161,6 +178,7 @@ async function processMessage(sock, rawMessage) {
     phone,
     name,
     text,
+    media: !written,
     rawMessage: message,
     timestamp
   });

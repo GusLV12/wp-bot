@@ -56,6 +56,12 @@ function chosenIndex(state, flow, options, text, rowId) {
 const YES = new Set(['si', 'ok', 'correcto', 'es correcto', 'esta bien', 'confirmo']);
 const NO = new Set(['no', 'incorrecto', 'corrijo']);
 
+/** Anota un archivo sin avanzar: un album llega como varios mensajes seguidos. */
+export function addMedia(flow, label, now = new Date()) {
+  const notes = [flow.answers.notes, label].filter(Boolean).join(' / ').slice(0, MAX_ANSWER_LENGTH);
+  return { ...flow, answers: { ...flow.answers, notes }, mediaStep: flow.step, at: now.toISOString() };
+}
+
 /** Aplica una respuesta y devuelve el avance nuevo, sin modificar el anterior. */
 export function answerFlow(state, flow, { text, rowId = null }, now = new Date()) {
   const at = now.toISOString();

@@ -79,6 +79,7 @@ data/*.json
 data/reconciliaciones/
 data/respaldos/
 data/wp-bot.lock
+data/*.relevo
 
 
 # =============================================================================

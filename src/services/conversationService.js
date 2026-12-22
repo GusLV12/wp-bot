@@ -17,7 +17,9 @@ const CONV_LOCK = 'service:conversations';
  *          'TECH_SUPPORT' | 'PERSONAL' | 'OTHER' | 'HUMAN_MODE',
  *   updatedAt: ISOString,
  *   history: [{ from: 'contact' | 'bot', message: string, timestamp: ISOString }],
- *   lastInteractiveMenuSentAt: ISOString | null
+ *   lastInteractiveMenuSentAt: ISOString | null,
+ *   flow?: avance de las preguntas (ver flowService.js),
+ *   pending?: { since, name, topic } // espera respuesta del propietario
  * }
  */
 
@@ -107,6 +109,7 @@ export function reserveMessage(phone, { id, kind, text, selection = null, until 
     const status = id ? (kind === 'manual' ? 'completed' : 'pending') : 'missing-id';
     receipts[key] = { kind, fingerprint, status, text, selection, createdAt: nowIso() };
     if (kind === 'manual') {
+      delete conversation.pending; // El propietario ya contesto.
       if (conversation.state !== STATES.HUMAN_MODE) conversation.stateBeforeHuman = conversation.state;
       conversation.state = STATES.HUMAN_MODE;
       conversation.humanModeUntil = until;
@@ -179,6 +182,27 @@ export function setFlow(phone, state, flow) {
     else delete conversation.flow;
     conversation.updatedAt = nowIso();
     await persist();
+  });
+}
+
+/** Anota que el contacto espera al propietario; conserva la fecha mas antigua. */
+export function markPending(phone, { name, topic }) {
+  return withLock(CONV_LOCK, async () => {
+    const conversation = (await loadConversations())[phone];
+    if (!conversation) throw new Error('Conversación inexistente');
+    conversation.pending = { since: conversation.pending?.since || nowIso(), name, topic };
+    await persist();
+  });
+}
+
+/** Quita el pendiente solo si sigue siendo el mismo que se mostro. */
+export function clearPending(phone, since) {
+  return withLock(CONV_LOCK, async () => {
+    const conversation = (await loadConversations())[phone];
+    if (!conversation?.pending || conversation.pending.since !== since) return false;
+    delete conversation.pending;
+    await persist();
+    return true;
   });
 }
 

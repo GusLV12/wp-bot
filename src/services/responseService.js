@@ -1,16 +1,17 @@
 import { logger } from '../utils/logger.js';
 import { isKnownContact, registerNewContact, recordIncomingData, updateContactLeadData } from './contactService.js';
-import { getOrCreateConversation, setFlow, appendHistory, STATES } from './conversationService.js';
+import { getOrCreateConversation, setFlow, appendHistory, markPending, STATES } from './conversationService.js';
 import { detectIntent, mentionsIntent, isPlainGreeting, INTENTS } from './intentService.js';
 import { sendMainMenu, sendOptions, extractInteractiveRowId } from './interactiveMenuService.js';
 import { isHumanModeActive, activateHumanMode } from './humanModeService.js';
 import { parseLeadData } from './leadCaptureService.js';
 import { notifyOwner } from './ownerNotifier.js';
+import { isBotPaused } from './botControl.js';
 import {
-  hasFlow, isExpired, startFlow, closeFlow, answerFlow, buildQuestion, isFlowOption, belongsToStep, summaryLines
+  hasFlow, isExpired, startFlow, closeFlow, answerFlow, addMedia, buildQuestion, isFlowOption, belongsToStep, summaryLines
 } from './flowService.js';
 import { FLOWS } from '../templates/flowTemplates.js';
-import { getFlowIntro, getClosing, getExtraInfoReply, getHumanReply } from '../templates/menuTemplates.js';
+import { getFlowIntro, getClosing, getExtraInfoReply, getHumanReply, getMediaReply } from '../templates/menuTemplates.js';
 import { sendMessage } from '../bot/sendMessage.js';
 import { withLock } from '../utils/mutex.js';
 import { normalizeText } from '../utils/normalizeText.js';
@@ -31,7 +32,7 @@ const MENU_COMMANDS = new Set(['menu', 'inicio', 'volver', 'cancelar']);
  * (ver bot/messageHandler.js para la extraccion desde Baileys).
  *
  * incomingMessage: {
- *   jid, phone, name, text, rawMessage, timestamp
+ *   jid, phone, name, text, media, rawMessage, timestamp
  * }
  */
 export async function handleIncomingMessage(sock, incomingMessage) {
@@ -47,25 +48,32 @@ async function processIncomingMessage(sock, message) {
     return;
   }
 
+  if (await isBotPaused()) {
+    logger.info('Bot en pausa: se guarda el mensaje sin responder');
+    await appendHistory(phone, 'contact', text);
+    return markPending(phone, { name, topic: 'escribió durante la pausa' });
+  }
+
   const known = await isKnownContact(phone);
   const recorded = await recordIncomingData(phone, text, parseLeadData);
   if (recorded.captured) logger.info({ state: recorded.state, captured: Object.keys(recorded.captured) }, 'Datos de lead capturados');
   if (!known) await registerNewContact({ phone, name, firstMessage: text });
 
   const context = { ...message, sock, rowId: extractInteractiveRowId(rawMessage) };
-  const { state, flow = null } = await getOrCreateConversation(phone);
+  const { state, flow = null, history } = await getOrCreateConversation(phone);
 
   if (state === STATES.NEW_CONTACT) return showMenu(context);
 
   const command = normalizeText(text);
   if (!context.rowId && MENU_COMMANDS.has(command)) return showMenu(context);
 
-  const intent = detectIntent({ interactiveRowId: context.rowId, text });
+  const intent = message.media ? INTENTS.UNKNOWN : detectIntent({ interactiveRowId: context.rowId, text });
   const asking = Boolean(flow) && flow.step !== 'done' && !isExpired(flow);
   // En medio de una pregunta, un "5" es una respuesta y no la opcion del menu.
   const wantsHuman = intent === INTENTS.HUMAN && (!asking || context.rowId || mentionsIntent(text, INTENTS.HUMAN));
   if (wantsHuman) return requestHuman(context, state, flow);
 
+  if (asking && message.media) return noteMedia(context, state, flow);
   if (asking) return continueFlow(context, state, flow, intent);
   // Un boton de preguntas ya cerradas no aporta nada nuevo.
   if (flow && isFlowOption(context.rowId)) return;
@@ -78,12 +86,19 @@ async function processIncomingMessage(sock, message) {
   }
 
   if (INTENT_TO_STATE[intent]) return beginFlow(context, INTENT_TO_STATE[intent]);
+  if (message.media && repliedRecently(history)) return;
   return showMenu(context);
 }
 
 function givesExtraInfo({ rowId, text }, state, flow, intent) {
   if (!hasFlow(state) || rowId || (flow && isExpired(flow))) return false;
   return intent === INTENTS.UNKNOWN || mentionsIntent(text, STATE_TO_INTENT[state]);
+}
+
+// Un album o varios audios seguidos no deben repetir el menu.
+function repliedRecently(history) {
+  const last = history.findLast((entry) => entry.from === 'bot');
+  return Boolean(last) && Date.now() - Date.parse(last.timestamp) < 10 * 60_000;
 }
 
 // En todos los casos se envia antes de guardar: si el envio falla, el
@@ -110,17 +125,25 @@ async function continueFlow(context, state, flow, intent) {
   return ask(context, state, next);
 }
 
+async function noteMedia(context, state, flow) {
+  const next = addMedia(flow, context.text);
+  if (flow.mediaStep === flow.step) return setFlow(context.phone, state, next);
+  return ask(context, state, next, `${getMediaReply()}\n\n`);
+}
+
 async function finishFlow(context, state, flow) {
   const { sock, phone, name } = context;
   await reply(context, getClosing(state));
   await setFlow(phone, state, flow);
   await updateContactLeadData(phone, { ...flow.answers, category: state });
+  await markPending(phone, { name, topic: FLOWS[state].title });
   await notifyOwner(sock, { title: `Nueva solicitud: ${FLOWS[state].title}`, name, phone, detail: summaryLines(state, flow.answers) });
 }
 
 async function requestHuman(context, state, flow) {
   const { sock, phone, name } = context;
   await activateHumanMode(phone);
+  await markPending(phone, { name, topic: 'quiere hablar contigo' });
   await reply(context, getHumanReply());
   const pending = hasFlow(state) && flow && flow.step !== 'done' ? summaryLines(state, flow.answers) : '';
   await notifyOwner(sock, { title: 'Quieren hablar contigo', name, phone, detail: pending });

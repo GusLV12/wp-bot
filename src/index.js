@@ -8,6 +8,8 @@ import { env } from './config/env.js';
 import { prepareOperationalDataset, checkOperationalGuard } from './config/operationalData.js';
 import { acquireInstanceLock } from './utils/instanceLock.js';
 import { invalidIgnoredContacts } from './services/ignoredContacts.js';
+import { invalidBusinessHours } from './services/businessHours.js';
+import { isBotPaused } from './services/botControl.js';
 import { registerShutdown } from './utils/shutdown.js';
 import { createReconnectRunner } from './bot/reconnectRunner.js';
 import { createAuthLifecycle } from './bot/authLifecycle.js';
@@ -24,6 +26,8 @@ const connectionState = createConnectionState();
 async function start() {
   logger.info('Iniciando WhatsApp Personal Developer Assistant...');
   if (invalidIgnoredContacts) logger.warn({ count: invalidIgnoredContacts }, 'IGNORED_CONTACTS tiene números sin código de país: el bot SÍ les responderá');
+  if (invalidBusinessHours) logger.warn('BUSINESS_HOURS o BUSINESS_DAYS no es válido: no se avisará el horario');
+  if (await isBotPaused()) logger.warn('El bot está en pausa: escribe "activar" en tu propio chat para que responda');
 
   const { sock, saveCreds } = await createManagedClient();
   connectionState.attach(sock);
@@ -34,7 +38,7 @@ async function start() {
     onClosed: () => { connectionState.close(sock); disposeMessages(); pauseDailySummary(sock); },
     onCredentialsError: (error) => {
       logger.fatal(safeErrorFields(error), 'No se pudo guardar la sesión; el proceso se detiene');
-      process.exit(1); // Conserva el bloqueo para revisión: pueden quedar operaciones en curso.
+      process.exit(1); // Sin liberar el bloqueo: el próximo arranque espera a que caduque.
     }
   });
   scheduleDailySummary(sock);
@@ -46,7 +50,15 @@ const reconnect = createReconnectRunner(start, {
 });
 
 async function main() {
-  const release = await acquireInstanceLock(env.instanceLockFile);
+  const release = await acquireInstanceLock(env.instanceLockFile, {
+    role: 'bot',
+    recoverStale: true,
+    onStale: (ms) => logger.warn({ waitMs: ms }, 'Hay un bloqueo sin renovar de un cierre anterior; se comprobará antes de reemplazarlo'),
+    onLost: () => {
+      logger.fatal('Se perdió el bloqueo de instancia; el proceso se detiene para no responder dos veces');
+      process.exit(1);
+    }
+  });
   try {
     await prepareOperationalDataset(env);
     const port = Number(process.env.PORT || 3000);
@@ -65,6 +77,10 @@ async function main() {
 }
 
 main().catch((error) => {
+  if (error.code === 'INSTANCE_LOCKED') {
+    logger.error('Ya hay un bot o una herramienta en uso. Si se cerró de golpe, vuelve a intentarlo en 5 minutos; si continúa, consulta «Bloqueo de instancia» en el README');
+    process.exit(1);
+  }
   logger.error(safeErrorFields(error), 'Error fatal al iniciar el asistente');
   process.exit(1);
 });

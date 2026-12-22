@@ -16,7 +16,10 @@ export function parseIgnoredContacts(value) {
 
 const ignored = parseIgnoredContacts(env.ignoredContacts);
 export const invalidIgnoredContacts = ignored.invalid;
-if (env.ownerPhone) ignored.phones.add(normalizePhone(env.ownerPhone));
+const owner = new Set(env.ownerPhone ? [normalizePhone(env.ownerPhone)] : []);
+for (const phone of owner) ignored.phones.add(phone);
+
+export const isOwnerPhone = (identifiers) => isIgnoredContact(identifiers, owner);
 
 /** Recibe los identificadores conocidos de un contacto; los @lid no son telefonos. */
 export function isIgnoredContact(identifiers, phones = ignored.phones) {

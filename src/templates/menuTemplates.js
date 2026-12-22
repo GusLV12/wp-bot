@@ -1,6 +1,7 @@
 import { env } from '../config/env.js';
 import { STATES } from '../services/conversationService.js';
 import { FLOWS } from './flowTemplates.js';
+import { getOutOfHoursNotice } from '../services/businessHours.js';
 
 const firstName = (value) => String(value || '').trim().split(/\s+/)[0];
 const ownerFirstName = () => (env.ownerName === 'el propietario' ? '' : firstName(env.ownerName));
@@ -15,6 +16,11 @@ export function getHumanOptionText() {
   const text = `Hablar con ${ownerFirstName()}`;
   return ownerFirstName() && text.length <= 20 ? text : 'Hablar con alguien';
 }
+
+const withSchedule = () => {
+  const notice = getOutOfHoursNotice();
+  return notice && `\n\n🕒 ${notice}`;
+};
 
 /** Cada opcion lleva un `id` estable: es lo que llega cuando tocan el boton. */
 export function getMainOptions() {
@@ -31,7 +37,7 @@ export function getMainMenu(name) {
   const contact = contactFirstName(name);
   const options = getMainOptions();
   return {
-    body: `Hola${contact ? `, ${contact}` : ''} 👋\n\nSoy el asistente virtual de *${env.ownerName}*. Te hago unas preguntas breves para que pueda responderte mejor.\n\n¿En qué te puedo ayudar?\n\n${options.map(({ description }, index) => `${index + 1}. ${description}`).join('\n')}`,
+    body: `Hola${contact ? `, ${contact}` : ''} 👋\n\nSoy el asistente virtual de *${env.ownerName}*. Te hago unas preguntas breves para que pueda responderte mejor.${withSchedule()}\n\n¿En qué te puedo ayudar?\n\n${options.map(({ description }, index) => `${index + 1}. ${description}`).join('\n')}`,
     footer: 'Toca una opción o responde con el número',
     options: options.map(({ id, text }) => ({ id, text }))
   };
@@ -49,7 +55,11 @@ export function getFlowIntro(state) {
 }
 
 export function getClosing(state) {
-  return `¡Listo! Registré tu solicitud (${FLOWS[state].title.toLowerCase()}). ${ownerFirstName() || 'El propietario'} la revisará y te responderá personalmente.`;
+  return `¡Listo! Registré tu solicitud (${FLOWS[state].title.toLowerCase()}). ${ownerFirstName() || 'El propietario'} la revisará y te responderá personalmente.${withSchedule()}`;
+}
+
+export function getMediaReply() {
+  return 'Recibí tu archivo y lo anoté para revisarlo. Para continuar, responde por escrito:';
 }
 
 export function getExtraInfoReply() {
@@ -57,5 +67,5 @@ export function getExtraInfoReply() {
 }
 
 export function getHumanReply() {
-  return `De acuerdo. ${ownerFirstName() || 'El propietario'} verá tu mensaje y te responderá personalmente en cuanto pueda.`;
+  return `De acuerdo. ${ownerFirstName() || 'El propietario'} verá tu mensaje y te responderá personalmente en cuanto pueda.${withSchedule()}`;
 }
