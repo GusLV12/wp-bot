@@ -167,6 +167,21 @@ export function setState(phone, state) {
   });
 }
 
+// Estado y avance de las preguntas se guardan en una sola escritura.
+export function setFlow(phone, state, flow) {
+  return withLock(CONV_LOCK, async () => {
+    const conversations = await loadConversations();
+    const conversation = conversations[phone] ||= {
+      state: STATES.NEW_CONTACT, updatedAt: nowIso(), history: [], lastInteractiveMenuSentAt: null
+    };
+    conversation.state = state;
+    if (flow) conversation.flow = flow;
+    else delete conversation.flow;
+    conversation.updatedAt = nowIso();
+    await persist();
+  });
+}
+
 export function appendHistory(phone, from, message) {
   return withLock(CONV_LOCK, async () => {
     const conversations = await loadConversations();
@@ -229,6 +244,10 @@ export function getHumanModeActive(phone, now = Date.now()) {
       conversation.state = conversation.stateBeforeHuman || STATES.WAITING_REASON;
     }
     delete conversation.stateBeforeHuman;
+    // Tras hablar con una persona, las preguntas pendientes ya no aplican.
+    if (conversation.flow && conversation.flow.step !== 'done') {
+      conversation.flow = { ...conversation.flow, step: 'done', acked: true, at: nowIso() };
+    }
     conversation.updatedAt = nowIso();
     await persist();
     return false;

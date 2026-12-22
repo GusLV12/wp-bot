@@ -6,9 +6,10 @@ import { reserveMessage, completeMessage } from '../services/conversationService
 import { extractInteractiveRowId } from '../services/interactiveMenuService.js';
 import { env } from '../config/env.js';
 import { withLock } from '../utils/mutex.js';
-import { associateIdentities, resolveIdentity } from '../services/identityService.js';
+import { associateIdentities, resolveIdentity, getLinkedPhone } from '../services/identityService.js';
+import { isIgnoredContact } from '../services/ignoredContacts.js';
 import { checkOperationalGuard } from '../config/operationalData.js';
-import { normalizeMessageContent } from 'baileys';
+import { normalizeMessageContent, getInteractiveResponse } from 'baileys';
 
 const NON_MANUAL_CONTENT = new Set([
   'protocolMessage', 'reactionMessage', 'encReactionMessage', 'pollUpdateMessage',
@@ -37,9 +38,8 @@ function hasManualContent(content) {
 
 /**
  * Extrae el texto plano de un mensaje de Baileys, soportando los
- * tipos mas comunes (texto simple, extendido, y respuestas de
- * lista/botones, cuyo texto util se ignora porque se procesan via
- * interactiveMenuService.extractInteractiveRowId en su lugar).
+ * tipos mas comunes: texto simple, extendido, pies de foto y el texto
+ * del boton u opcion que toco el contacto.
  */
 function extractText(message) {
   const m = message.message;
@@ -51,7 +51,7 @@ function extractText(message) {
     m.imageMessage?.caption ||
     m.videoMessage?.caption ||
     m.listResponseMessage?.title ||
-    m.buttonsResponseMessage?.selectedDisplayText ||
+    getInteractiveResponse(message)?.text ||
     ''
   );
 }
@@ -100,6 +100,10 @@ export function registerMessageHandler(sock) {
   };
 }
 
+async function isIgnored(key, phone) {
+  return isIgnoredContact([phone, key.remoteJid, key.remoteJidAlt, await getLinkedPhone(phone)]);
+}
+
 async function processMessage(sock, rawMessage) {
   const jid = rawMessage.key?.remoteJid;
 
@@ -121,6 +125,7 @@ async function processMessage(sock, rawMessage) {
     const messageId = rawMessage.key.id;
     if (await wasSentByBot(messageId)) return;
     const phone = await resolveIdentity(sock, rawMessage.key);
+    if (await isIgnored(rawMessage.key, phone)) return;
     const extracted = extractText({ message: content });
     const text = typeof extracted === 'string' ? extracted.trim() : '';
     await withLock(`incoming:${phone}`, async () => {
@@ -131,17 +136,21 @@ async function processMessage(sock, rawMessage) {
     return;
   }
 
-  const text = extractText(rawMessage).trim();
+  // Los chats con mensajes temporales envuelven el contenido.
+  const message = { ...rawMessage, message: normalizeMessageContent(rawMessage.message) };
+  const text = extractText(message).trim();
   if (!text) return; // ignorar mensajes vacios (ej. multimedia sin caption)
 
   const phone = await resolveIdentity(sock, rawMessage.key);
+  // Antes de guardar nada: de un contacto ignorado no se conserva el mensaje.
+  if (await isIgnored(rawMessage.key, phone)) return;
   const name = rawMessage.pushName || phone;
   const timestamp = new Date(Number(rawMessage.messageTimestamp) * 1000 || Date.now());
 
   logger.info({ timestamp: timestamp.toISOString() }, 'Mensaje entrante recibido');
 
   const receipt = await reserveMessage(phone, { id: rawMessage.key.id, kind: 'incoming', text,
-    selection: extractInteractiveRowId(rawMessage) });
+    selection: extractInteractiveRowId(message) });
   if (receipt.status !== 'reserved') {
     if (receipt.status !== 'duplicate') logger.warn('Mensaje requiere revisión por ID ambiguo o ausente');
     return;
@@ -152,7 +161,7 @@ async function processMessage(sock, rawMessage) {
     phone,
     name,
     text,
-    rawMessage,
+    rawMessage: message,
     timestamp
   });
   await completeMessage(phone, receipt.key, receipt.fingerprint);

@@ -35,6 +35,7 @@ export const env = {
   humanModeMinutes: toInt(process.env.HUMAN_MODE_MINUTES, 30),
 
   ownerPhone: process.env.OWNER_PHONE || '',
+  ignoredContacts: process.env.IGNORED_CONTACTS || '',
   dailySummaryHour: toInt(process.env.DAILY_SUMMARY_HOUR, 21),
 
   contactsFile: process.env.CONTACTS_FILE || 'data/contacts.json',

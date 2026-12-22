@@ -1,26 +1,19 @@
 import { logger } from '../utils/logger.js';
-import { isKnownContact, registerNewContact, recordIncomingData } from './contactService.js';
-import {
-  getOrCreateConversation,
-  setState,
-  appendHistory,
-  STATES
-} from './conversationService.js';
-import { detectIntent, mentionsIntent, INTENTS } from './intentService.js';
-import { sendHybridMenu, extractInteractiveRowId } from './interactiveMenuService.js';
+import { isKnownContact, registerNewContact, recordIncomingData, updateContactLeadData } from './contactService.js';
+import { getOrCreateConversation, setFlow, appendHistory, STATES } from './conversationService.js';
+import { detectIntent, mentionsIntent, isPlainGreeting, INTENTS } from './intentService.js';
+import { sendMainMenu, sendOptions, extractInteractiveRowId } from './interactiveMenuService.js';
 import { isHumanModeActive, activateHumanMode } from './humanModeService.js';
 import { parseLeadData } from './leadCaptureService.js';
+import { notifyOwner } from './ownerNotifier.js';
+import {
+  hasFlow, isExpired, startFlow, closeFlow, answerFlow, buildQuestion, isFlowOption, belongsToStep, summaryLines
+} from './flowService.js';
+import { FLOWS } from '../templates/flowTemplates.js';
+import { getFlowIntro, getClosing, getExtraInfoReply, getHumanReply } from '../templates/menuTemplates.js';
 import { sendMessage } from '../bot/sendMessage.js';
 import { withLock } from '../utils/mutex.js';
-
-const LEAD_STATES = new Set([STATES.WORK_LEAD, STATES.PROJECT_LEAD, STATES.TECH_SUPPORT]);
-import {
-  getWorkMenu,
-  getProjectMenu,
-  getSupportMenu,
-  getPersonalMenu,
-  getOtherMenu
-} from '../templates/menuTemplates.js';
+import { normalizeText } from '../utils/normalizeText.js';
 
 const INTENT_TO_STATE = {
   [INTENTS.WORK]: STATES.WORK_LEAD,
@@ -30,19 +23,8 @@ const INTENT_TO_STATE = {
   [INTENTS.OTHER]: STATES.OTHER
 };
 
-const LEAD_STATE_TO_INTENT = {
-  [STATES.WORK_LEAD]: INTENTS.WORK,
-  [STATES.PROJECT_LEAD]: INTENTS.PROJECT,
-  [STATES.TECH_SUPPORT]: INTENTS.SUPPORT
-};
-
-const STATE_TO_REPLY = {
-  [STATES.WORK_LEAD]: getWorkMenu,
-  [STATES.PROJECT_LEAD]: getProjectMenu,
-  [STATES.TECH_SUPPORT]: getSupportMenu,
-  [STATES.PERSONAL]: getPersonalMenu,
-  [STATES.OTHER]: getOtherMenu
-};
+const STATE_TO_INTENT = Object.fromEntries(Object.entries(INTENT_TO_STATE).map(([intent, state]) => [state, intent]));
+const MENU_COMMANDS = new Set(['menu', 'inicio', 'volver', 'cancelar']);
 
 /**
  * Orquesta el flujo completo para un mensaje entrante ya normalizado
@@ -56,8 +38,8 @@ export async function handleIncomingMessage(sock, incomingMessage) {
   return withLock(`incoming:${incomingMessage.phone}`, () => processIncomingMessage(sock, incomingMessage));
 }
 
-async function processIncomingMessage(sock, incomingMessage) {
-  const { jid, phone, name, text, rawMessage } = incomingMessage;
+async function processIncomingMessage(sock, message) {
+  const { phone, name, text, rawMessage } = message;
 
   if (await isHumanModeActive(phone)) {
     logger.info('Modo humano activo: se ignora el mensaje para respuesta automática');
@@ -68,83 +50,90 @@ async function processIncomingMessage(sock, incomingMessage) {
   const known = await isKnownContact(phone);
   const recorded = await recordIncomingData(phone, text, parseLeadData);
   if (recorded.captured) logger.info({ state: recorded.state, captured: Object.keys(recorded.captured) }, 'Datos de lead capturados');
+  if (!known) await registerNewContact({ phone, name, firstMessage: text });
 
-  if (!known) {
-    await handleUnknownContact(sock, { jid, phone, name, text, rawMessage });
-    return;
+  const context = { ...message, sock, rowId: extractInteractiveRowId(rawMessage) };
+  const { state, flow = null } = await getOrCreateConversation(phone);
+
+  if (state === STATES.NEW_CONTACT) return showMenu(context);
+
+  const command = normalizeText(text);
+  if (!context.rowId && MENU_COMMANDS.has(command)) return showMenu(context);
+
+  const intent = detectIntent({ interactiveRowId: context.rowId, text });
+  const asking = Boolean(flow) && flow.step !== 'done' && !isExpired(flow);
+  // En medio de una pregunta, un "5" es una respuesta y no la opcion del menu.
+  const wantsHuman = intent === INTENTS.HUMAN && (!asking || context.rowId || mentionsIntent(text, INTENTS.HUMAN));
+  if (wantsHuman) return requestHuman(context, state, flow);
+
+  if (asking) return continueFlow(context, state, flow, intent);
+  // Un boton de preguntas ya cerradas no aporta nada nuevo.
+  if (flow && isFlowOption(context.rowId)) return;
+
+  if (givesExtraInfo(context, state, flow, intent)) {
+    // Se agradece una sola vez: despues basta con guardar los mensajes.
+    if (flow?.acked) return logger.info('Información adicional guardada sin responder');
+    await reply(context, getExtraInfoReply());
+    return setFlow(phone, state, closeFlow(flow));
   }
 
-  await handleKnownContact(sock, { jid, phone, name, text, rawMessage });
+  if (INTENT_TO_STATE[intent]) return beginFlow(context, INTENT_TO_STATE[intent]);
+  return showMenu(context);
 }
 
-async function handleUnknownContact(sock, { jid, phone, name, text, rawMessage }) {
-  await registerNewContact({ phone, name, firstMessage: text });
-
-  const conversation = await getOrCreateConversation(phone);
-
-  if (conversation.state === STATES.NEW_CONTACT) {
-    const result = await sendHybridMenu(sock, jid, 'main', phone);
-    await setState(phone, STATES.WAITING_REASON);
-    logger.info({ mode: result.mode }, 'Menú principal enviado a contacto nuevo');
-    return;
-  }
-
-  await processIntentDrivenReply(sock, { jid, phone, text, rawMessage });
+function givesExtraInfo({ rowId, text }, state, flow, intent) {
+  if (!hasFlow(state) || rowId || (flow && isExpired(flow))) return false;
+  return intent === INTENTS.UNKNOWN || mentionsIntent(text, STATE_TO_INTENT[state]);
 }
 
-async function handleKnownContact(sock, { jid, phone, text, rawMessage }) {
-  const conversation = await getOrCreateConversation(phone);
+// En todos los casos se envia antes de guardar: si el envio falla, el
+// siguiente mensaje repite el mismo paso en lugar de saltarselo.
 
-  if (conversation.state === STATES.NEW_CONTACT) {
-    await sendHybridMenu(sock, jid, 'main', phone);
-    await setState(phone, STATES.WAITING_REASON);
-    return;
-  }
-
-  await processIntentDrivenReply(sock, { jid, phone, text, rawMessage });
+async function showMenu({ sock, jid, phone, name }) {
+  const { text } = await sendMainMenu(sock, jid, { identity: phone, name });
+  await setFlow(phone, STATES.WAITING_REASON, null);
+  await appendHistory(phone, 'bot', text);
 }
 
-async function processIntentDrivenReply(sock, { jid, phone, text, rawMessage }) {
-  const interactiveRowId = extractInteractiveRowId(rawMessage);
-  const intent = detectIntent({ interactiveRowId, text });
-  const { state: currentState } = await getOrCreateConversation(phone);
-
-  // Los detalles suelen repetir palabras del tema elegido ("la aplicación da
-  // error"): no reenvían la plantilla ni cambian de categoría.
-  const givesDetails = LEAD_STATES.has(currentState) && !interactiveRowId && intent !== INTENTS.HUMAN &&
-    (intent === INTENTS.UNKNOWN || mentionsIntent(text, LEAD_STATE_TO_INTENT[currentState]));
-  if (givesDetails) {
-    await sendAndLog(sock, jid, phone, 'Gracias por la información. La revisaré y te responderé personalmente.');
-    return;
-  }
-
-  if (intent === INTENTS.UNKNOWN || intent === INTENTS.GREETING) {
-    await sendHybridMenu(sock, jid, 'main', phone);
-    return;
-  }
-
-  if (intent === INTENTS.HUMAN) {
-    await activateHumanMode(phone);
-    await sendAndLog(sock, jid, phone, 'Te conectaré con una persona en breve.');
-    return;
-  }
-
-  const state = INTENT_TO_STATE[intent];
-  if (!state) {
-    await sendHybridMenu(sock, jid, 'main', phone);
-    return;
-  }
-
-  await setState(phone, state);
-
-  const replyBuilder = STATE_TO_REPLY[state];
-  const reply = replyBuilder ? replyBuilder() : null;
-  if (reply) {
-    await sendAndLog(sock, jid, phone, reply);
-  }
+async function beginFlow(context, state) {
+  const flow = startFlow();
+  await ask(context, state, flow, `${getFlowIntro(state)}\n\n`);
 }
 
-async function sendAndLog(sock, jid, phone, text) {
+async function continueFlow(context, state, flow, intent) {
+  const { rowId, text } = context;
+  if (rowId && !isFlowOption(rowId) && INTENT_TO_STATE[intent]) return beginFlow(context, INTENT_TO_STATE[intent]);
+  if ((rowId && !belongsToStep(state, flow, rowId)) || (!rowId && isPlainGreeting(text))) return ask(context, state, flow);
+
+  const next = answerFlow(state, flow, { text, rowId });
+  if (next.step === 'done') return finishFlow(context, state, next);
+  return ask(context, state, next);
+}
+
+async function finishFlow(context, state, flow) {
+  const { sock, phone, name } = context;
+  await reply(context, getClosing(state));
+  await setFlow(phone, state, flow);
+  await updateContactLeadData(phone, { ...flow.answers, category: state });
+  await notifyOwner(sock, { title: `Nueva solicitud: ${FLOWS[state].title}`, name, phone, detail: summaryLines(state, flow.answers) });
+}
+
+async function requestHuman(context, state, flow) {
+  const { sock, phone, name } = context;
+  await activateHumanMode(phone);
+  await reply(context, getHumanReply());
+  const pending = hasFlow(state) && flow && flow.step !== 'done' ? summaryLines(state, flow.answers) : '';
+  await notifyOwner(sock, { title: 'Quieren hablar contigo', name, phone, detail: pending });
+}
+
+async function ask({ sock, jid, phone }, state, flow, intro = '') {
+  const question = buildQuestion(state, flow);
+  const { text } = await sendOptions(sock, jid, { ...question, body: intro + question.body });
+  await setFlow(phone, state, flow);
+  await appendHistory(phone, 'bot', text);
+}
+
+async function reply({ sock, jid, phone }, text) {
   await sendMessage(sock, jid, { text });
   await appendHistory(phone, 'bot', text);
 }

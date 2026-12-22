@@ -3,13 +3,13 @@
 # =============================================================================
 # Pipeline CI/CD para Azure DevOps. Construye el proyecto con Node.js + pnpm,
 # valida sintaxis, empaqueta el artefacto y lo despliega a un Azure App Service
-# for Linux (Node 20).
+# for Linux (Node 24).
 #
 # IMPORTANTE - persistencia:
 # Baileys guarda las credenciales de sesion en `auth/` y los datos del bot en
-# `data/`. El filesystem de App Service NO es persistente entre reinicios para
-# rutas fuera de /home. Para que el bot no pierda la sesion ni los JSON al
-# reiniciar, monta Azure Files en /home/site/persistent y apunta hacia ahi
+# `data/`. En App Service solo /home es persistente, y un despliegue puede
+# reemplazar /home/site/wwwroot. Para que el bot no pierda la sesion ni los
+# JSON, usa una carpeta aparte, como /home/wp-bot, y apunta hacia ahi
 # AUTH_FOLDER, CONTACTS_FILE, UNKNOWN_CONTACTS_FILE, CONVERSATIONS_FILE y, si se
 # definen, BOT_SENT_FILE, IDENTITIES_FILE, DATASET_POINTER_FILE, INIT_MARKER_FILE e INSTANCE_LOCK_FILE via
 # Application Settings del App Service. Ver README seccion "Despliegue Azure".
@@ -28,8 +28,9 @@ pr:
       - main
 
 variables:
-  nodeVersion: '20.x'
-  pnpmVersion: '9'
+  nodeVersion: '24.x'
+  # pnpm 9 rechaza pnpm-workspace.yaml sin `packages`.
+  pnpmVersion: '11'
   # Definir en Azure DevOps (Pipelines > Library > Variable groups o inline):
   #   azureSubscription      -> nombre del Service Connection a Azure
   #   appServiceName         -> nombre del App Service destino
@@ -80,9 +81,10 @@ stages:
               mkdir -p $(Build.ArtifactStagingDirectory)/app
               # Copiar solo lo necesario para ejecutar en produccion
               cp -r src package.json pnpm-lock.yaml pnpm-workspace.yaml $(Build.ArtifactStagingDirectory)/app/
-              # Carpetas vacias necesarias en runtime (se montaran sobre Azure Files)
-              mkdir -p $(Build.ArtifactStagingDirectory)/app/auth
-              mkdir -p $(Build.ArtifactStagingDirectory)/app/data
+              # Dependencias incluidas y sin enlaces simbolicos (el zip no los
+              # conserva bien): el arranque no depende de instalar paquetes.
+              cd $(Build.ArtifactStagingDirectory)/app
+              pnpm install --prod --frozen-lockfile --config.node-linker=hoisted
               # No incluir semillas: la inicialización es explícita y la
               # persistencia debe estar fuera del paquete de despliegue.
             displayName: 'Preparar paquete'
@@ -129,5 +131,5 @@ stages:
                     appName: $(appServiceName)
                     resourceGroupName: $(resourceGroup)
                     package: $(Pipeline.Workspace)/wp-bot/wp-bot-$(Build.BuildId).zip
-                    runtimeStack: 'NODE|20-lts'
-                    startUpCommand: 'npm install -g pnpm@$(pnpmVersion) && pnpm install --prod --frozen-lockfile && node src/index.js'
+                    runtimeStack: 'NODE|24-lts'
+                    startUpCommand: 'node src/index.js'

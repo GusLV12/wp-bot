@@ -26,6 +26,13 @@ async function loadAssociations() {
   return { associations, fingerprint: after };
 }
 
+/** Telefono asociado a una clave @lid, o null si aun no se conoce. */
+export async function getLinkedPhone(key) {
+  if (!key.endsWith('@lid')) return key;
+  const { associations } = await loadAssociations();
+  return associations.find((entry) => entry.lid === key)?.phone || null;
+}
+
 async function hasExistingData(key) {
   return Boolean(await getContact(key) || await getUnknownContact(key) || await getConversation(key));
 }

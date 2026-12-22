@@ -3,6 +3,7 @@ import { logger, safeErrorFields } from '../utils/logger.js';
 import { getAllContacts } from './contactService.js';
 import { getAllConversations, STATES } from './conversationService.js';
 import { sendMessage } from '../bot/sendMessage.js';
+import { getOwnerJid } from './ownerNotifier.js';
 
 /**
  * Resumen diario: a una hora configurable (DAILY_SUMMARY_HOUR) envia
@@ -39,6 +40,8 @@ function isSameDay(isoA, dateB) {
 function formatLead(contact) {
   const d = contact.leadData || {};
   const parts = [];
+  if (d.company) parts.push(`empresa: ${d.company}`);
+  if (d.projectType) parts.push(`tipo: ${d.projectType}`);
   if (d.modality) parts.push(`modalidad: ${d.modality}`);
   if (d.salary) parts.push(`salario: ${d.salary}`);
   if (d.budget && d.budget !== d.salary) parts.push(`presupuesto: ${d.budget}`);
@@ -112,9 +115,7 @@ async function sendSummary(sock) {
       return;
     }
 
-    const ownerJid = env.ownerPhone
-      ? `${env.ownerPhone}@s.whatsapp.net`
-      : sock.user?.id?.replace(/:\d+/, '');
+    const ownerJid = getOwnerJid(sock);
 
     if (!ownerJid) {
       logger.warn('Resumen diario: no se pudo determinar el JID del propietario');

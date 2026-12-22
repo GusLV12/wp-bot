@@ -1,92 +1,41 @@
+import { getInteractiveResponse } from 'baileys';
 import { env } from '../config/env.js';
-import { logger, safeErrorFields } from '../utils/logger.js';
+import { logger } from '../utils/logger.js';
 import { sendMessage } from '../bot/sendMessage.js';
 import { markInteractiveMenuSent } from './conversationService.js';
 import { jidToPhone } from '../utils/phoneUtils.js';
-import {
-  getMainInteractiveMenu,
-  getWorkInteractiveMenu,
-  getProjectInteractiveMenu,
-  getSupportInteractiveMenu
-} from '../templates/interactiveMenuTemplates.js';
-import {
-  getMainMenu,
-  getWorkMenu,
-  getProjectMenu,
-  getSupportMenu
-} from '../templates/menuTemplates.js';
+import { getMainMenu } from '../templates/menuTemplates.js';
 
 /**
- * Servicio dedicado a los menus interactivos clickeables (listas de
- * WhatsApp) con alternativa de texto plano.
+ * Envia un mensaje con opciones: como botones que se tocan o, si estan
+ * deshabilitados o no hay opciones, como texto. El cuerpo siempre incluye las
+ * opciones numeradas, por si el telefono del receptor no muestra los botones.
  *
- * Baileys puede enviar mensajes de tipo "list message", pero el
- * soporte real depende de la version de WhatsApp del receptor: en
- * algunos dispositivos el mensaje llega vacio, no se renderiza, o el
- * envio falla directamente. Un error de envío no confirma si hubo entrega,
- * por lo que no se reenvía automáticamente una alternativa de texto.
+ * Un error de envio no confirma si hubo entrega: no se reintenta de otra forma.
+ * Devuelve { mode: 'interactive' | 'fallback', text }.
  */
-
-const MENU_BUILDERS = {
-  main: { interactive: getMainInteractiveMenu, fallback: getMainMenu },
-  work: { interactive: getWorkInteractiveMenu, fallback: getWorkMenu },
-  project: { interactive: getProjectInteractiveMenu, fallback: getProjectMenu },
-  support: { interactive: getSupportInteractiveMenu, fallback: getSupportMenu }
-};
-
-/**
- * Envia un menu hibrido: intenta primero la version interactiva
- * (lista clickeable) y, si no se puede construir o esta deshabilitada, envia el
- * fallback de texto plano. Retorna { mode: 'interactive' | 'fallback' }.
- */
-export async function sendHybridMenu(sock, jid, menuKey, identity = jidToPhone(jid)) {
-  const builder = MENU_BUILDERS[menuKey];
-  if (!builder) {
-    throw new Error(`Menu desconocido: ${menuKey}`);
+export async function sendOptions(sock, jid, { body, footer, options = [] }) {
+  if (env.enableInteractiveMenu && options.length) {
+    await sendMessage(sock, jid, { replyButtons: { body, footer, buttons: options } });
+    return { mode: 'interactive', text: body };
   }
-
-  if (env.enableInteractiveMenu) {
-    let interactivePayload;
-    try {
-      interactivePayload = builder.interactive();
-    } catch (error) {
-      logger.warn({ menuKey, ...safeErrorFields(error) }, 'No se pudo preparar el menú interactivo; usando texto');
-    }
-    if (interactivePayload) {
-      await sendMessage(sock, jid, interactivePayload);
-      await markInteractiveMenuSent(identity);
-      logger.info({ menuKey }, 'Menú interactivo enviado correctamente');
-      return { mode: 'interactive' };
-    }
-  } else {
-    logger.debug({ menuKey }, 'Menú interactivo deshabilitado por configuración, usando fallback de texto');
-  }
-
-  await sendMessage(sock, jid, { text: builder.fallback() });
-  logger.info({ menuKey }, 'Menú fallback (texto) enviado correctamente');
-  return { mode: 'fallback' };
+  const text = footer ? `${body}\n\n_${footer.replace('Toca una opción o responde', 'Responde')}_` : body;
+  await sendMessage(sock, jid, { text });
+  return { mode: 'fallback', text };
 }
 
-/**
- * Extrae el rowId de una respuesta de lista interactiva, si el
- * mensaje recibido corresponde a una de ese tipo. Retorna null si el
- * mensaje no es una respuesta interactiva (es decir, fue texto plano).
- */
+export async function sendMainMenu(sock, jid, { identity = jidToPhone(jid), name } = {}) {
+  const result = await sendOptions(sock, jid, getMainMenu(name));
+  if (result.mode === 'interactive') {
+    await markInteractiveMenuSent(identity);
+    logger.info('Menú interactivo enviado correctamente');
+  } else {
+    logger.info('Menú de texto enviado correctamente');
+  }
+  return result;
+}
+
+/** Id de la opcion tocada (boton, lista o plantilla), o null si fue texto. */
 export function extractInteractiveRowId(message) {
-  const listResponse = message?.message?.listResponseMessage;
-  if (listResponse?.singleSelectReply?.selectedRowId) {
-    return listResponse.singleSelectReply.selectedRowId;
-  }
-
-  const buttonResponse = message?.message?.buttonsResponseMessage;
-  if (buttonResponse?.selectedButtonId) {
-    return buttonResponse.selectedButtonId;
-  }
-
-  const templateButtonResponse = message?.message?.templateButtonReplyMessage;
-  if (templateButtonResponse?.selectedId) {
-    return templateButtonResponse.selectedId;
-  }
-
-  return null;
+  return getInteractiveResponse(message)?.id || null;
 }

@@ -7,6 +7,8 @@ import { createHealthServer } from './bot/healthServer.js';
 import { env } from './config/env.js';
 import { prepareOperationalDataset, checkOperationalGuard } from './config/operationalData.js';
 import { acquireInstanceLock } from './utils/instanceLock.js';
+import { invalidIgnoredContacts } from './services/ignoredContacts.js';
+import { registerShutdown } from './utils/shutdown.js';
 import { createReconnectRunner } from './bot/reconnectRunner.js';
 import { createAuthLifecycle } from './bot/authLifecycle.js';
 import { createConnectionState, createReadinessCheck } from './bot/connectionState.js';
@@ -21,6 +23,7 @@ const connectionState = createConnectionState();
 
 async function start() {
   logger.info('Iniciando WhatsApp Personal Developer Assistant...');
+  if (invalidIgnoredContacts) logger.warn({ count: invalidIgnoredContacts }, 'IGNORED_CONTACTS tiene números sin código de país: el bot SÍ les responderá');
 
   const { sock, saveCreds } = await createManagedClient();
   connectionState.attach(sock);
@@ -53,9 +56,7 @@ async function main() {
       release().finally(() => process.exit(1));
     });
     server.listen(port, '0.0.0.0', () => logger.info({ port }, 'Servidor HTTP iniciado'));
-    for (const signal of ['SIGINT', 'SIGTERM']) {
-      process.once(signal, () => release().finally(() => process.exit(0)));
-    }
+    registerShutdown(release);
     await start();
   } catch (error) {
     await release();

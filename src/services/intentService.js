@@ -1,4 +1,5 @@
 import { normalizeText, containsWord } from '../utils/normalizeText.js';
+import { env } from '../config/env.js';
 import { MAIN_MENU_ROW_TO_OPTION } from '../templates/interactiveMenuTemplates.js';
 
 /**
@@ -21,7 +22,7 @@ export const INTENTS = {
 // El orden define la prioridad: el saludo va al final para que "hola, busco
 // una cotizacion" se atienda como cotizacion.
 const KEYWORDS = {
-  [INTENTS.HUMAN]: ['humano', 'persona real', 'hablar con una persona', 'hablar con gustavo', 'modo humano'],
+  [INTENTS.HUMAN]: ['humano', 'persona real', 'hablar con una persona', 'hablar con alguien', `hablar con ${normalizeText(env.ownerName).split(' ')[0]}`, 'modo humano'],
   [INTENTS.WORK]: ['trabajo', 'reclutamiento', 'vacante', 'oferta laboral', 'empleo', 'entrevista', 'reclutador', 'reclutadora', 'recursos humanos', 'capital humano'],
   [INTENTS.PROJECT]: ['proyecto', 'cotizacion', 'desarrollo', 'sistema', 'aplicacion', 'app'],
   [INTENTS.SUPPORT]: ['soporte', 'ayuda', 'ayudame', 'ayudarme', 'error', 'falla', 'fallando', 'bug', 'problema'],
@@ -35,10 +36,10 @@ const NUMERIC_OPTIONS = {
   '2': INTENTS.PROJECT,
   '3': INTENTS.SUPPORT,
   '4': INTENTS.PERSONAL,
-  '5': INTENTS.OTHER
+  '5': INTENTS.HUMAN
 };
 
-// "Otro" es una opcion del menu, pero dentro de una frase es una palabra
+// "Otro" es una respuesta valida al menu, pero dentro de una frase es una palabra
 // demasiado comun: solo cuenta si es todo el mensaje.
 const EXACT_OPTIONS = { otro: INTENTS.OTHER, otra: INTENTS.OTHER, otros: INTENTS.OTHER };
 
@@ -58,6 +59,12 @@ function matchesKeywords(normalized, intent) {
 export function mentionsIntent(text, intent) {
   const normalized = normalizeText(text);
   return Boolean(KEYWORDS[intent]) && !NUMERIC_OPTIONS[normalized] && matchesKeywords(normalized, intent);
+}
+
+/** Un saludo sin nada mas; "hola, somos ACME" ya es una respuesta. */
+export function isPlainGreeting(text) {
+  const words = normalizeText(text).replace(/[^a-z ]/g, '').trim();
+  return KEYWORDS[INTENTS.GREETING].includes(words);
 }
 
 /**
