@@ -6,7 +6,7 @@ import {
   appendHistory,
   STATES
 } from './conversationService.js';
-import { detectIntent, INTENTS } from './intentService.js';
+import { detectIntent, mentionsIntent, INTENTS } from './intentService.js';
 import { sendHybridMenu, extractInteractiveRowId } from './interactiveMenuService.js';
 import { isHumanModeActive, activateHumanMode } from './humanModeService.js';
 import { parseLeadData } from './leadCaptureService.js';
@@ -28,6 +28,12 @@ const INTENT_TO_STATE = {
   [INTENTS.SUPPORT]: STATES.TECH_SUPPORT,
   [INTENTS.PERSONAL]: STATES.PERSONAL,
   [INTENTS.OTHER]: STATES.OTHER
+};
+
+const LEAD_STATE_TO_INTENT = {
+  [STATES.WORK_LEAD]: INTENTS.WORK,
+  [STATES.PROJECT_LEAD]: INTENTS.PROJECT,
+  [STATES.TECH_SUPPORT]: INTENTS.SUPPORT
 };
 
 const STATE_TO_REPLY = {
@@ -101,13 +107,18 @@ async function handleKnownContact(sock, { jid, phone, text, rawMessage }) {
 async function processIntentDrivenReply(sock, { jid, phone, text, rawMessage }) {
   const interactiveRowId = extractInteractiveRowId(rawMessage);
   const intent = detectIntent({ interactiveRowId, text });
+  const { state: currentState } = await getOrCreateConversation(phone);
+
+  // Los detalles suelen repetir palabras del tema elegido ("la aplicación da
+  // error"): no reenvían la plantilla ni cambian de categoría.
+  const givesDetails = LEAD_STATES.has(currentState) && !interactiveRowId && intent !== INTENTS.HUMAN &&
+    (intent === INTENTS.UNKNOWN || mentionsIntent(text, LEAD_STATE_TO_INTENT[currentState]));
+  if (givesDetails) {
+    await sendAndLog(sock, jid, phone, 'Gracias por la información. La revisaré y te responderé personalmente.');
+    return;
+  }
 
   if (intent === INTENTS.UNKNOWN || intent === INTENTS.GREETING) {
-    const conversation = await getOrCreateConversation(phone);
-    if (LEAD_STATES.has(conversation.state) && intent === INTENTS.UNKNOWN) {
-      await sendAndLog(sock, jid, phone, 'Gracias por la información. La revisaré y te responderé personalmente.');
-      return;
-    }
     await sendHybridMenu(sock, jid, 'main', phone);
     return;
   }

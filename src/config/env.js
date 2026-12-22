@@ -16,6 +16,11 @@ function positiveInt(value, fallback) {
   return parsed > 0 ? parsed : fallback;
 }
 
+function safePositiveInt(value, fallback) {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
 export const env = {
   ownerName: process.env.OWNER_NAME || 'el propietario',
 
@@ -35,6 +40,7 @@ export const env = {
   contactsFile: process.env.CONTACTS_FILE || 'data/contacts.json',
   unknownContactsFile: process.env.UNKNOWN_CONTACTS_FILE || 'data/unknownContacts.json',
   conversationsFile: process.env.CONVERSATIONS_FILE || 'data/conversations.json',
+  conversationsWarningBytes: safePositiveInt(process.env.CONVERSATIONS_WARNING_BYTES, 64 * 1024 * 1024),
   botSentFile: process.env.BOT_SENT_FILE || join(dirname(process.env.CONVERSATIONS_FILE || 'data/conversations.json'), 'botSentMessages.json'),
   botSentWarningCount: positiveInt(process.env.BOT_SENT_WARNING_COUNT, 100000),
   botSentShardCacheBytes: positiveInt(process.env.BOT_SENT_SHARD_CACHE_BYTES, 4 * 1024 * 1024),

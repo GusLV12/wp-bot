@@ -50,7 +50,7 @@ async function applyJournal(config, journal, hooks = {}) {
   }
   for (let index = 0; index < entries.length; index++) {
     const item = entries[index];
-    if (item.raw !== item.after) await writeExistingJson(config[item.field], JSON.parse(item.after), { expectedFingerprint: item.fingerprint });
+    if (item.raw !== item.after) await writeExistingJson(config[item.field], JSON.parse(item.after), { expectedFingerprint: item.fingerprint, compact: item.field === 'conversationsFile' && item.after === JSON.stringify(JSON.parse(item.after)) });
     if (index === 0 && hooks.afterFirstWrite) await hooks.afterFirstWrite();
   }
   if (await optional(config.datasetPointerFile) !== journal.pointer || await optional(config.initMarkerFile) !== journal.marker || await readFile(config.identitiesFile, 'utf8') !== journal.identities) throw new Error('La referencia, marcador o identidades cambiaron durante la transacción operativa');
@@ -81,7 +81,7 @@ export async function commitContactTransaction(config, changes, hooks = {}, type
     const data = snapshots[field];
     const next = changes[field](structuredClone(data), snapshots);
     if (!validateDatasetFile(field, next)) throw new Error('Datos operativos preparados inválidos');
-    files.push({ field, path: resolve(config[field]), before: originals[field], after: JSON.stringify(next) === JSON.stringify(data) ? originals[field] : JSON.stringify(next, null, 2) });
+    files.push({ field, path: resolve(config[field]), before: originals[field], after: JSON.stringify(next) === JSON.stringify(data) ? originals[field] : JSON.stringify(next, null, field === 'conversationsFile' ? 0 : 2) });
   }
   const pointer = await optional(config.datasetPointerFile);
   const marker = await optional(config.initMarkerFile);
@@ -101,7 +101,7 @@ export async function commitContactTransaction(config, changes, hooks = {}, type
   if (changed.length <= 1) {
     if (await optional(config.datasetPointerFile) !== pointer || await optional(config.initMarkerFile) !== marker || await readFile(config.identitiesFile, 'utf8') !== identities) throw new Error('La referencia, marcador o identidades cambiaron durante la operación');
     for (const item of files) if (await existingFileFingerprint(config[item.field]) !== versions[item.field]) throw new Error('Los datos operativos cambiaron antes de escribir');
-    if (changed.length) await writeExistingJson(config[changed[0].field], JSON.parse(changed[0].after), { expectedFingerprint: versions[changed[0].field] });
+    if (changed.length) await writeExistingJson(config[changed[0].field], JSON.parse(changed[0].after), { expectedFingerprint: versions[changed[0].field], compact: changed[0].field === 'conversationsFile' });
     return;
   }
   const payload = { version: 1, type, pointer, marker, identities, files };

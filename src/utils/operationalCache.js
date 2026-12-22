@@ -2,7 +2,7 @@ import { readExistingJson, writeExistingJson, existingFileFingerprint } from './
 import { validateDatasetFile } from './dataSchemas.js';
 
 // El servicio serializa todas las operaciones sobre cada caché.
-export function createOperationalCache(field, pathFor) {
+export function createOperationalCache(field, pathFor, { compact = false, onSize = () => {} } = {}) {
   let cache = null;
   return {
     invalidate() { cache = null; },
@@ -10,6 +10,7 @@ export function createOperationalCache(field, pathFor) {
       try {
         const path = pathFor();
         const before = await existingFileFingerprint(path);
+        onSize(path, BigInt(before.split(':')[2]));
         if (cache?.path === path && cache.fingerprint === before) return cache.data;
         const data = await readExistingJson(path);
         if (!validateDatasetFile(field, data)) throw new Error(`Archivo operativo inválido: ${field}`);
@@ -22,7 +23,7 @@ export function createOperationalCache(field, pathFor) {
     async persist() {
       try {
         if (!cache || cache.path !== pathFor()) throw new Error('Caché operativa inválida');
-        await writeExistingJson(cache.path, cache.data, { expectedFingerprint: cache.fingerprint });
+        await writeExistingJson(cache.path, cache.data, { expectedFingerprint: cache.fingerprint, compact });
         cache = null;
       } catch (error) { cache = null; throw error; }
     }

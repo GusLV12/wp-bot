@@ -1,5 +1,5 @@
 import { updateContactLeadData } from './contactService.js';
-import { normalizeText } from '../utils/normalizeText.js';
+import { normalizeText, containsWord } from '../utils/normalizeText.js';
 import { STATES } from './conversationService.js';
 import { logger } from '../utils/logger.js';
 
@@ -28,16 +28,23 @@ function detectSalary(text) {
   return match ? match[0].trim() : null;
 }
 
+// Nombre guardado -> formas en que se suele escribir.
+const STACKS = {
+  node: ['node', 'nodejs'], javascript: ['javascript'], typescript: ['typescript'],
+  react: ['react', 'reactjs'], vue: ['vue', 'vuejs'], angular: ['angular', 'angularjs'],
+  python: ['python'], django: ['django'], fastapi: ['fastapi'], flask: ['flask'],
+  java: ['java'], spring: ['spring', 'springboot'], go: ['go', 'golang'], rust: ['rust'],
+  'c#': ['c#'], '.net': ['.net', 'asp.net', 'dotnet'], php: ['php'], laravel: ['laravel'],
+  ruby: ['ruby'], rails: ['rails'], postgres: ['postgres', 'postgresql'], mysql: ['mysql'],
+  mongodb: ['mongodb'], redis: ['redis'], docker: ['docker'], kubernetes: ['kubernetes'],
+  aws: ['aws'], azure: ['azure'], gcp: ['gcp']
+};
+
 function detectStack(text) {
-  const stacks = [
-    'node', 'nodejs', 'node.js', 'javascript', 'typescript', 'react', 'vue', 'angular',
-    'python', 'django', 'fastapi', 'flask', 'java', 'spring', 'go', 'golang', 'rust',
-    'c#', '.net', 'php', 'laravel', 'ruby', 'rails', 'postgres', 'postgresql', 'mysql',
-    'mongodb', 'redis', 'docker', 'kubernetes', 'aws', 'azure', 'gcp'
-  ];
   const normalized = normalizeText(text);
-  const found = stacks.filter((s) => normalized.includes(normalizeText(s)));
-  return found.length > 0 ? Array.from(new Set(found)) : null;
+  // El sufijo admite versiones pegadas al nombre, como "python3".
+  const found = Object.keys(STACKS).filter((name) => STACKS[name].some((form) => containsWord(normalized, form, '\\d*')));
+  return found.length > 0 ? found : null;
 }
 
 function detectBudget(text) {

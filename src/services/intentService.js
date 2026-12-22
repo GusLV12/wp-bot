@@ -1,4 +1,4 @@
-import { normalizeText } from '../utils/normalizeText.js';
+import { normalizeText, containsWord } from '../utils/normalizeText.js';
 import { MAIN_MENU_ROW_TO_OPTION } from '../templates/interactiveMenuTemplates.js';
 
 /**
@@ -18,13 +18,16 @@ export const INTENTS = {
   UNKNOWN: 'UNKNOWN'
 };
 
+// El orden define la prioridad: el saludo va al final para que "hola, busco
+// una cotizacion" se atienda como cotizacion.
 const KEYWORDS = {
   [INTENTS.HUMAN]: ['humano', 'persona real', 'hablar con una persona', 'hablar con gustavo', 'modo humano'],
-  [INTENTS.GREETING]: ['hola', 'buenas', 'buenos dias', 'buenas tardes', 'buenas noches', 'hey', 'que tal'],
-  [INTENTS.WORK]: ['trabajo', 'reclutamiento', 'vacante', 'oferta laboral', 'empleo', 'entrevista', 'reclutador'],
+  [INTENTS.WORK]: ['trabajo', 'reclutamiento', 'vacante', 'oferta laboral', 'empleo', 'entrevista', 'reclutador', 'reclutadora', 'recursos humanos', 'capital humano'],
   [INTENTS.PROJECT]: ['proyecto', 'cotizacion', 'desarrollo', 'sistema', 'aplicacion', 'app'],
-  [INTENTS.SUPPORT]: ['soporte', 'ayuda', 'error', 'falla', 'bug', 'problema'],
-  [INTENTS.PERSONAL]: ['personal', 'familiar', 'amigo', 'conocido']
+  [INTENTS.SUPPORT]: ['soporte', 'ayuda', 'ayudame', 'ayudarme', 'error', 'falla', 'fallando', 'bug', 'problema'],
+  [INTENTS.PERSONAL]: ['personal', 'familiar', 'amigo', 'conocido'],
+  [INTENTS.OTHER]: [],
+  [INTENTS.GREETING]: ['hola', 'buenas', 'buenos dias', 'buenas tardes', 'buenas noches', 'hey', 'que tal']
 };
 
 const NUMERIC_OPTIONS = {
@@ -34,6 +37,28 @@ const NUMERIC_OPTIONS = {
   '4': INTENTS.PERSONAL,
   '5': INTENTS.OTHER
 };
+
+// "Otro" es una opcion del menu, pero dentro de una frase es una palabra
+// demasiado comun: solo cuenta si es todo el mensaje.
+const EXACT_OPTIONS = { otro: INTENTS.OTHER, otra: INTENTS.OTHER, otros: INTENTS.OTHER };
+
+function matchesKeywords(normalized, intent) {
+  // "Recursos humanos" y "capital humano" no piden hablar con una persona.
+  const text = intent === INTENTS.HUMAN
+    ? normalized.replace(/\b(?:recursos? humanos?|capital humano)\b/g, ' ')
+    : normalized;
+  const suffix = intent === INTENTS.HUMAN ? '' : '(?:s|es)?';
+  return KEYWORDS[intent].some((word) => containsWord(text, word, suffix));
+}
+
+/**
+ * Indica si el texto habla del tema ya elegido. Una opcion explicita (el
+ * numero del menu) no cuenta como detalle.
+ */
+export function mentionsIntent(text, intent) {
+  const normalized = normalizeText(text);
+  return Boolean(KEYWORDS[intent]) && !NUMERIC_OPTIONS[normalized] && matchesKeywords(normalized, intent);
+}
 
 /**
  * Detecta la intencion a partir de una respuesta de menu interactivo
@@ -58,10 +83,10 @@ export function detectIntentFromText(text) {
     return NUMERIC_OPTIONS[normalized];
   }
 
-  for (const [intent, words] of Object.entries(KEYWORDS)) {
-    if (words.some((word) => normalized.includes(word))) {
-      return intent;
-    }
+  if (Object.hasOwn(EXACT_OPTIONS, normalized)) return EXACT_OPTIONS[normalized];
+
+  for (const intent of Object.keys(KEYWORDS)) {
+    if (matchesKeywords(normalized, intent)) return intent;
   }
 
   return INTENTS.UNKNOWN;

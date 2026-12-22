@@ -14,6 +14,16 @@ export function normalizeText(text) {
 }
 
 /**
+ * Indica si un texto ya normalizado contiene el termino como palabra
+ * completa ("app" no coincide dentro de "whatsapp"). `suffix` es un
+ * fragmento de regex opcional para variantes como plurales.
+ */
+export function containsWord(normalized, term, suffix = '') {
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![a-z0-9])${escaped}${suffix}(?![a-z0-9])`).test(normalized);
+}
+
+/**
  * Extrae el primer numero entero encontrado en el texto, si existe.
  */
 export function extractNumber(text) {

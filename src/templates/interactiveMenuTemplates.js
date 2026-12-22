@@ -3,20 +3,21 @@ import { env } from '../config/env.js';
 /**
  * Plantillas de menus interactivos (listas clickeables) para Baileys.
  *
- * Baileys soporta mensajes de tipo "list message" mediante el campo
- * `sections` mapeado internamente al formato de WhatsApp. El soporte
- * real depende de la version de WhatsApp del cliente receptor, por lo
- * que estas plantillas siempre se intentan PRIMERO y, si fallan, el
- * llamador (interactiveMenuService) debe recurrir al fallback de texto
- * definido en menuTemplates.js.
+ * Baileys 7 solo envia una lista si el contenido va dentro de `list`; con
+ * `text` y `sections` sueltos envia texto plano y descarta las opciones.
+ * Que la lista se vea depende del WhatsApp del receptor, por eso estan
+ * deshabilitadas por defecto (ENABLE_INTERACTIVE_MENU) y se usa el texto
+ * de menuTemplates.js.
  *
  * Cada opcion incluye un `rowId` estable que es lo que se compara al
  * recibir la respuesta del usuario (ver interactiveMenuService.parseInteractiveReply).
  */
 
+const asList = (list) => ({ list });
+
 export function getMainInteractiveMenu() {
-  return {
-    text: `Hola 👋\n\nSoy el asistente virtual de ${env.ownerName}.\n\n¿Para qué necesitas contactarlo?`,
+  return asList({
+    body: `Hola 👋\n\nSoy el asistente virtual de ${env.ownerName}.\n\n¿Para qué necesitas contactarlo?`,
     footer: 'Selecciona una opción',
     title: 'Menú principal',
     buttonText: 'Ver opciones',
@@ -32,12 +33,12 @@ export function getMainInteractiveMenu() {
         ]
       }
     ]
-  };
+  });
 }
 
 export function getWorkInteractiveMenu() {
-  return {
-    text: 'Cuéntame un poco más sobre la vacante.',
+  return asList({
+    body: 'Cuéntame un poco más sobre la vacante.',
     footer: 'Selecciona una opción',
     title: 'Trabajo / Reclutamiento',
     buttonText: 'Ver opciones',
@@ -52,12 +53,12 @@ export function getWorkInteractiveMenu() {
         ]
       }
     ]
-  };
+  });
 }
 
 export function getProjectInteractiveMenu() {
-  return {
-    text: 'Cuéntame un poco más sobre el proyecto.',
+  return asList({
+    body: 'Cuéntame un poco más sobre el proyecto.',
     footer: 'Selecciona una opción',
     title: 'Proyecto / Cotización',
     buttonText: 'Ver opciones',
@@ -72,12 +73,12 @@ export function getProjectInteractiveMenu() {
         ]
       }
     ]
-  };
+  });
 }
 
 export function getSupportInteractiveMenu() {
-  return {
-    text: 'Cuéntame un poco más sobre el problema técnico.',
+  return asList({
+    body: 'Cuéntame un poco más sobre el problema técnico.',
     footer: 'Selecciona una opción',
     title: 'Soporte Técnico',
     buttonText: 'Ver opciones',
@@ -92,7 +93,7 @@ export function getSupportInteractiveMenu() {
         ]
       }
     ]
-  };
+  });
 }
 
 /**

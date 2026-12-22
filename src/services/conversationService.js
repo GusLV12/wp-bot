@@ -4,6 +4,7 @@ import { nowIso } from '../utils/dateUtils.js';
 import { withLock } from '../utils/mutex.js';
 import { assertNoContactTransaction } from './contactTransaction.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { logger } from '../utils/logger.js';
 
 const CONV_LOCK = 'service:conversations';
 
@@ -31,7 +32,16 @@ export const STATES = {
   HUMAN_MODE: 'HUMAN_MODE'
 };
 
-const conversationsCache = createOperationalCache('conversationsFile', () => env.conversationsFile);
+let warnedPath;
+const conversationsCache = createOperationalCache('conversationsFile', () => env.conversationsFile, {
+  compact: true,
+  onSize(path, bytes) {
+    if (path !== warnedPath && bytes >= BigInt(env.conversationsWarningBytes)) {
+      warnedPath = path;
+      logger.warn({ bytes: bytes.toString(), warningBytes: env.conversationsWarningBytes }, 'El archivo de conversaciones alcanzó el umbral de tamaño');
+    }
+  }
+});
 
 export function withConversationTransaction(fn) {
   return withLock(CONV_LOCK, async () => {
@@ -77,6 +87,22 @@ export function reserveMessage(phone, { id, kind, text, selection = null, until 
         await persist();
       }
       return { status: 'conflict' };
+    }
+    // El mismo ID bajo LID y teléfono aún no prueba una
+    // asociación. Conservar la segunda entrega para revisión, sin responder.
+    if (id && kind === 'incoming') {
+      const type = /^\d+@lid$/.test(phone) ? 'lid' : /^\d+$/.test(phone) ? 'phone' : null;
+      let match;
+      if (type) for (const other in conversations) {
+        if (Object.hasOwn(conversations, other) && (type === 'lid' ? /^\d+$/.test(other) : /^\d+@lid$/.test(other)) &&
+            conversations[other].messageReceipts?.[key]?.kind === kind) { match = other; break; }
+      }
+      if (match) {
+        receipts[key] = { kind, fingerprint, status: 'possible-duplicate', text, selection,
+          createdAt: nowIso(), relatedConversation: hash(match) };
+        await persist();
+        return { status: 'possible-duplicate' };
+      }
     }
     const status = id ? (kind === 'manual' ? 'completed' : 'pending') : 'missing-id';
     receipts[key] = { kind, fingerprint, status, text, selection, createdAt: nowIso() };

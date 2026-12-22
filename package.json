@@ -13,7 +13,8 @@
     "init-data": "node src/tools/initializeData.js",
     "migrate-ids": "node src/tools/migrateEchoIds.js",
     "recover-contact-transaction": "node src/tools/recoverContactTransaction.js",
-    "recover-operation": "node src/tools/recoverContactTransaction.js"
+    "recover-operation": "node src/tools/recoverContactTransaction.js",
+    "review-messages": "node src/tools/reviewMessages.js"
   },
   "engines": {
     "node": ">=20.0.0"

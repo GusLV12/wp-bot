@@ -64,9 +64,20 @@ function combineConversations(conversations, lid, phone, canonical, now) {
     .sort((a, b) => date(b.humanModeUntil) - date(a.humanModeUntil))[0];
   const merged = { ...records.find((item) => item !== preferred), ...preferred, ...latest };
   const receipts = {};
+  const originalKeys = new Set(records.flatMap((record) => Object.keys(record.messageReceipts || {})));
+  const isPossible = (receipt) => receipt.status === 'possible-duplicate' || (receipt.status === 'reviewed' && receipt.reviewedFrom === 'possible-duplicate');
   for (const record of records) for (const [key, receipt] of Object.entries(record.messageReceipts || {})) {
     if (receipts[key] && JSON.stringify(receipts[key]) !== JSON.stringify(receipt)) {
-      throw new Error('Los registros de mensajes coinciden con datos distintos; conserva ambos conjuntos y revisa el conflicto');
+      const previous = receipts[key];
+      if (previous.fingerprint !== receipt.fingerprint || isPossible(previous) === isPossible(receipt)) {
+        throw new Error('Los registros de mensajes coinciden con datos distintos; conserva ambos conjuntos y revisa el conflicto');
+      }
+      const saved = isPossible(previous) ? previous : receipt;
+      const preservedKey = digest(`preserved-receipt:${key}:${JSON.stringify(saved)}`);
+      if (originalKeys.has(preservedKey) || receipts[preservedKey]) throw new Error('No se puede conservar el recibo ambiguo sin colisión');
+      receipts[preservedKey] = saved;
+      receipts[key] = isPossible(previous) ? receipt : previous;
+      continue;
     }
     receipts[key] = receipt;
   }

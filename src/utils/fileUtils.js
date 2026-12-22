@@ -47,11 +47,11 @@ export function existingFileFingerprint(filePath) {
   return requireFile(filePath);
 }
 
-export function writeExistingJson(filePath, data, { expectedFingerprint } = {}) {
-  return withLock(filePath, () => writeJsonUnlocked(filePath, data, true, expectedFingerprint));
+export function writeExistingJson(filePath, data, { expectedFingerprint, compact = false } = {}) {
+  return withLock(filePath, () => writeJsonUnlocked(filePath, data, true, expectedFingerprint, compact));
 }
 
-async function writeJsonUnlocked(filePath, data, requireExisting = false, expectedFingerprint) {
+async function writeJsonUnlocked(filePath, data, requireExisting = false, expectedFingerprint, compact = false) {
   const dir = dirname(filePath);
   const temporaryPath = join(dir, `.${basename(filePath)}.${randomUUID()}.tmp`);
   try {
@@ -60,7 +60,7 @@ async function writeJsonUnlocked(filePath, data, requireExisting = false, expect
       if (expectedFingerprint !== undefined && actual !== expectedFingerprint) throw new Error('El archivo operativo cambió antes de escribir');
     }
     await mkdir(dir, { recursive: true });
-    await writeNewFileSynced(temporaryPath, JSON.stringify(data, null, 2));
+    await writeNewFileSynced(temporaryPath, JSON.stringify(data, null, compact ? 0 : 2));
     if (requireExisting) {
       const actual = await requireFile(filePath);
       if (expectedFingerprint !== undefined && actual !== expectedFingerprint) throw new Error('El archivo operativo cambió antes de escribir');
