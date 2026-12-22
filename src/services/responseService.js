@@ -32,7 +32,8 @@ const MENU_COMMANDS = new Set(['menu', 'inicio', 'volver', 'cancelar']);
  * (ver bot/messageHandler.js para la extraccion desde Baileys).
  *
  * incomingMessage: {
- *   jid, phone, name, text, media, rawMessage, timestamp
+ *   jid, phone, name, text, media, rawMessage, timestamp,
+ *   simulated // prueba del propietario (testMode.js): se atiende aun en pausa
  * }
  */
 export async function handleIncomingMessage(sock, incomingMessage) {
@@ -48,7 +49,7 @@ async function processIncomingMessage(sock, message) {
     return;
   }
 
-  if (await isBotPaused()) {
+  if (!message.simulated && await isBotPaused()) {
     logger.info('Bot en pausa: se guarda el mensaje sin responder');
     await appendHistory(phone, 'contact', text);
     return markPending(phone, { name, topic: 'escribió durante la pausa' });

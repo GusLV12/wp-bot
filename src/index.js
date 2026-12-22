@@ -1,6 +1,6 @@
 import { createWhatsAppClient } from './bot/whatsappClient.js';
 import { registerConnectionHandler } from './bot/connectionHandler.js';
-import { registerMessageHandler } from './bot/messageHandler.js';
+import { registerMessageHandler, flushGroupedMessages } from './bot/messageHandler.js';
 import { scheduleDailySummary, pauseDailySummary } from './services/summaryService.js';
 import { logger, safeErrorFields } from './utils/logger.js';
 import { createHealthServer } from './bot/healthServer.js';
@@ -8,6 +8,7 @@ import { env } from './config/env.js';
 import { prepareOperationalDataset, checkOperationalGuard } from './config/operationalData.js';
 import { acquireInstanceLock } from './utils/instanceLock.js';
 import { invalidIgnoredContacts } from './services/ignoredContacts.js';
+import { countSavedContacts } from './services/savedContacts.js';
 import { invalidBusinessHours } from './services/businessHours.js';
 import { isBotPaused } from './services/botControl.js';
 import { registerShutdown } from './utils/shutdown.js';
@@ -26,13 +27,14 @@ const connectionState = createConnectionState();
 async function start() {
   logger.info('Iniciando WhatsApp Personal Developer Assistant...');
   if (invalidIgnoredContacts) logger.warn({ count: invalidIgnoredContacts }, 'IGNORED_CONTACTS tiene números sin código de país: el bot SÍ les responderá');
+  if (!await countSavedContacts()) logger.warn('No hay agenda (contactos.vcf): el bot también respondería a tus contactos guardados');
   if (invalidBusinessHours) logger.warn('BUSINESS_HOURS o BUSINESS_DAYS no es válido: no se avisará el horario');
   if (await isBotPaused()) logger.warn('El bot está en pausa: escribe "activar" en tu propio chat para que responda');
 
   const { sock, saveCreds } = await createManagedClient();
   connectionState.attach(sock);
 
-  const disposeMessages = registerMessageHandler(sock);
+  const disposeMessages = registerMessageHandler(sock, { groupMs: env.messageGroupSeconds * 1000 });
   registerConnectionHandler(sock, saveCreds, reconnect, {
     onOpen: () => connectionState.open(sock),
     onClosed: () => { connectionState.close(sock); disposeMessages(); pauseDailySummary(sock); },
@@ -68,7 +70,11 @@ async function main() {
       release().finally(() => process.exit(1));
     });
     server.listen(port, '0.0.0.0', () => logger.info({ port }, 'Servidor HTTP iniciado'));
-    registerShutdown(release);
+    registerShutdown(async () => {
+      // Responde lo que esperaba mas mensajes, sin retrasar el cierre si no hay conexion.
+      await Promise.race([flushGroupedMessages(), new Promise((resolve) => { setTimeout(resolve, 5000); })]);
+      await release();
+    });
     await start();
   } catch (error) {
     await release();

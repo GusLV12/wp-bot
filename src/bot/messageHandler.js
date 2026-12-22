@@ -2,13 +2,16 @@ import { logger, safeErrorFields } from '../utils/logger.js';
 import { isGroupJid, isStatusJid, isNewsletterJid, isBroadcastJid } from '../utils/phoneUtils.js';
 import { handleIncomingMessage } from '../services/responseService.js';
 import { wasSentByBot } from '../services/botSentTracker.js';
-import { reserveMessage, completeMessage } from '../services/conversationService.js';
+import { reserveMessage, completeMessage, getConversation, appendHistory } from '../services/conversationService.js';
+import { createMessageGrouper, joinTexts } from '../services/messageGrouper.js';
+import { isFlowOption, belongsToStep } from '../services/flowService.js';
 import { extractInteractiveRowId } from '../services/interactiveMenuService.js';
 import { env } from '../config/env.js';
 import { withLock } from '../utils/mutex.js';
 import { associateIdentities, resolveIdentity, getLinkedPhone } from '../services/identityService.js';
 import { handleOwnerMessage, isOwnChat } from '../services/ownerCommands.js';
 import { isIgnoredContact, isOwnerPhone } from '../services/ignoredContacts.js';
+import { isSavedContact } from '../services/savedContacts.js';
 import { checkOperationalGuard } from '../config/operationalData.js';
 import { normalizeMessageContent, getInteractiveResponse } from 'baileys';
 
@@ -86,9 +89,11 @@ const BOT_STARTED_AT = Math.floor(Date.now() / 1000) * 1000;
  * Registra el listener principal de mensajes entrantes. Aplica todos
  * los filtros obligatorios (grupos, canales, estados, mensajes propios,
  * mensajes vacios, backlog historico) antes de delegar al responseService.
+ * `groupMs` es la espera para juntar mensajes seguidos; 0 atiende cada uno.
  */
-export function registerMessageHandler(sock) {
+export function registerMessageHandler(sock, { groupMs = 0 } = {}) {
   let active = true;
+  latestSock = sock;
   const onMapping = ({ lid, pn }) => {
     return withLock('identity:dispatch', async () => { if (!active) return; await checkOperationalGuard(); return associateIdentities(lid, pn); })
       .catch((error) => logger.error(safeErrorFields(error), 'Error asociando identidad LID/PN'));
@@ -98,7 +103,7 @@ export function registerMessageHandler(sock) {
 
     for (const rawMessage of messages) {
       try {
-        await withLock('identity:dispatch', () => active ? processMessage(sock, rawMessage) : undefined);
+        await withLock('identity:dispatch', () => active ? processMessage(sock, rawMessage, groupMs) : undefined);
       } catch (error) {
         logger.error(safeErrorFields(error), 'Error procesando mensaje entrante');
       }
@@ -117,7 +122,58 @@ async function getIdentifiers(key, phone) {
   return [phone, key.remoteJid, key.remoteJidAlt, await getLinkedPhone(phone)];
 }
 
-async function processMessage(sock, rawMessage) {
+// Una reconexion durante la espera cambia el socket: se responde por el vigente.
+let latestSock = null;
+let grouper = null;
+
+function getGrouper(waitMs) {
+  grouper ||= createMessageGrouper({
+    waitMs,
+    onReady: (_, items) => withLock('identity:dispatch', async () => {
+      await checkOperationalGuard();
+      await respond(latestSock, items);
+    }).catch((error) => logger.error(safeErrorFields(error), 'Error procesando mensajes seguidos'))
+  });
+  return grouper;
+}
+
+/** Atiende lo que aun esperaba mas mensajes; se usa al cerrar el bot. */
+export async function flushGroupedMessages() {
+  await grouper?.flushAll();
+}
+
+async function respond(sock, items) {
+  const { message } = items.at(-1);
+  const text = items.length > 1 ? joinTexts(items.map((item) => item.message.text)) : message.text;
+  await handleIncomingMessage(sock, { ...message, text });
+  await completeAll(items);
+}
+
+async function completeAll(items) {
+  for (const { message, receipt } of items) await completeMessage(message.phone, receipt.key, receipt.fingerprint);
+}
+
+/** Un boton o un archivo se atiende al momento, despues de lo que ya esperaba. */
+async function respondNow(sock, item, waiting, rowId) {
+  if (waiting.length) {
+    try {
+      const { phone } = item.message;
+      const { state, flow } = await getConversation(phone);
+      // "mmm" y enseguida el boton: la respuesta a la pregunta es el boton.
+      if (Number.isInteger(flow?.step) && isFlowOption(rowId) && belongsToStep(state, flow, rowId)) {
+        await appendHistory(phone, 'contact', joinTexts(waiting.map(({ message }) => message.text)));
+        await completeAll(waiting);
+      } else {
+        await respond(sock, waiting);
+      }
+    } catch (error) {
+      logger.error(safeErrorFields(error), 'Error procesando mensajes seguidos');
+    }
+  }
+  await respond(sock, [item]);
+}
+
+async function processMessage(sock, rawMessage, groupMs) {
   const jid = rawMessage.key?.remoteJid;
 
   if (!jid) return;
@@ -137,9 +193,12 @@ async function processMessage(sock, rawMessage) {
     if (!hasManualContent(content)) return;
     const messageId = rawMessage.key.id;
     if (await wasSentByBot(messageId)) return;
-    if (isOwnChat(sock, rawMessage.key)) return handleOwnerMessage(sock, jid, extractText({ message: content }));
+    if (isOwnChat(sock, rawMessage.key)) return handleOwnerMessage(sock, jid, extractText({ message: content }).trim(), { mediaLabel: getMediaLabel(content), message: content });
     const phone = await resolveIdentity(sock, rawMessage.key);
-    if (isIgnoredContact(await getIdentifiers(rawMessage.key, phone))) return;
+    const identifiers = await getIdentifiers(rawMessage.key, phone);
+    if (isIgnoredContact(identifiers)) return;
+    // Si lo guardaste despues de atenderlo, contestarle aun debe quitarlo de pendientes.
+    if (await isSavedContact(identifiers) && !await getConversation(phone)) return;
     const extracted = extractText({ message: content });
     const text = typeof extracted === 'string' ? extracted.trim() : '';
     await withLock(`incoming:${phone}`, async () => {
@@ -159,28 +218,22 @@ async function processMessage(sock, rawMessage) {
   const phone = await resolveIdentity(sock, rawMessage.key);
   // Antes de guardar nada: de un contacto ignorado no se conserva el mensaje.
   const identifiers = await getIdentifiers(rawMessage.key, phone);
-  if (isOwnerPhone(identifiers)) return handleOwnerMessage(sock, jid, written);
-  if (isIgnoredContact(identifiers)) return;
+  if (isOwnerPhone(identifiers)) return handleOwnerMessage(sock, jid, written, { mediaLabel: getMediaLabel(message.message), message: message.message });
+  if (isIgnoredContact(identifiers) || await isSavedContact(identifiers)) return;
   const name = rawMessage.pushName || phone;
   const timestamp = new Date(Number(rawMessage.messageTimestamp) * 1000 || Date.now());
 
   logger.info({ timestamp: timestamp.toISOString() }, 'Mensaje entrante recibido');
 
-  const receipt = await reserveMessage(phone, { id: rawMessage.key.id, kind: 'incoming', text,
-    selection: extractInteractiveRowId(message) });
+  const rowId = extractInteractiveRowId(message);
+  const receipt = await reserveMessage(phone, { id: rawMessage.key.id, kind: 'incoming', text, selection: rowId });
   if (receipt.status !== 'reserved') {
     if (receipt.status !== 'duplicate') logger.warn('Mensaje requiere revisión por ID ambiguo o ausente');
     return;
   }
 
-  await handleIncomingMessage(sock, {
-    jid,
-    phone,
-    name,
-    text,
-    media: !written,
-    rawMessage: message,
-    timestamp
-  });
-  await completeMessage(phone, receipt.key, receipt.fingerprint);
+  const item = { message: { jid, phone, name, text, media: !written, rawMessage: message, timestamp }, receipt };
+  if (!groupMs) return respond(sock, [item]);
+  if (rowId || !written) return respondNow(sock, item, getGrouper(groupMs).take(phone), rowId);
+  getGrouper(groupMs).add(phone, item);
 }

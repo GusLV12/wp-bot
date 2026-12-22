@@ -99,6 +99,18 @@ export function registerNewContact({ phone, name, firstMessage }, hooks = {}) {
   }));
 }
 
+export function removeContact(phone) {
+  return withLock(CONTACTS_LOCK, () => withLock(UNKNOWN_LOCK, async () => {
+    const without = (items) => items.filter((item) => item.phone !== phone);
+    try {
+      await commitContactTransaction(env, { contactsFile: without, unknownContactsFile: without });
+    } finally {
+      contactsCache.invalidate();
+      unknownContactsCache.invalidate();
+    }
+  }));
+}
+
 // Historial entrante y datos extraídos se confirman mediante un solo diario.
 export function recordIncomingData(phone, text, parseLeadData, hooks = {}) {
   if (typeof phone !== 'string' || !phone || typeof text !== 'string' || typeof parseLeadData !== 'function') throw new Error('Mensaje inválido');

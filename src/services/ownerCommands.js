@@ -3,6 +3,8 @@ import { normalizeText } from '../utils/normalizeText.js';
 import { jidToPhone } from '../utils/phoneUtils.js';
 import { isBotPaused, setBotPaused } from './botControl.js';
 import { getAllConversations, clearPending } from './conversationService.js';
+import { countSavedContacts } from './savedContacts.js';
+import { startTest, stopTest, isTestActive, sendAsContact, answerAsOwner } from './testMode.js';
 
 /**
  * Comandos que el propietario escribe en su propio chat o desde OWNER_PHONE.
@@ -15,7 +17,8 @@ const HELP = [
   '• *listo 2*: quitar el número 2 de esa lista',
   '• *pausar*: dejar de responder a todos',
   '• *activar*: volver a responder',
-  '• *estado*: ver si está activo'
+  '• *estado*: ver si está activo',
+  '• *probar*: escribirme como si fueras un contacto nuevo'
 ].join('\n');
 
 // "listo 2" se refiere a la ultima lista mostrada, aunque despues haya cambios.
@@ -49,7 +52,7 @@ async function run(command) {
   if (command === 'ayuda' || command === 'comandos') return HELP;
   if (command === 'estado') {
     const count = (await getPendingContacts()).length;
-    return `${await isBotPaused() ? '⏸ Estoy en pausa.' : '✅ Estoy activo.'} Pendientes por contestar: ${count}.`;
+    return `${await isBotPaused() ? '⏸ Estoy en pausa.' : '✅ Estoy activo.'} Pendientes por contestar: ${count}. Contactos guardados a los que no respondo: ${await countSavedContacts()}.`;
   }
   if (command === 'pausar') {
     await setBotPaused(true);
@@ -57,7 +60,8 @@ async function run(command) {
   }
   if (command === 'activar') {
     await setBotPaused(false);
-    return '✅ Activo. Volveré a responder los mensajes nuevos.';
+    const warning = await countSavedContacts() ? '' : '\n\n⚠️ No tengo tu agenda: también les responderé a tus contactos guardados. Escribe *pausar* para evitarlo.';
+    return `✅ Activo. Volveré a responder los mensajes nuevos.${warning}`;
   }
   if (command === 'pendientes') {
     const pending = await getPendingContacts();
@@ -73,7 +77,43 @@ async function run(command) {
   return cleared ? `Listo, quité a ${item.name || 'ese contacto'} de tus pendientes.` : 'Ese pendiente ya cambió. Escribe *pendientes* para ver la lista actual.';
 }
 
-export async function handleOwnerMessage(sock, jid, text) {
-  const response = await run(normalizeText(text).replace(/[.!]+$/, ''));
+const TEST_HELP = [
+  '🧪 *Prueba iniciada*',
+  'Desde ahora te atiendo como a alguien que te escribe por primera vez. Empieza con *Hola*.',
+  '',
+  '• *contestar*: simula que tú le respondes',
+  '• *probar*: empezar de cero',
+  '• *terminar*: salir y borrar los datos de la prueba'
+].join('\n');
+
+async function runTestCommand(command, active) {
+  if (command === 'probar') {
+    await startTest();
+    return TEST_HELP;
+  }
+  if (!active) return null;
+  if (command === 'terminar') {
+    await stopTest();
+    return `🧪 Prueba terminada y datos borrados.${await isBotPaused() ? ' Sigo en pausa: escribe *activar* cuando quieras que responda a tus contactos.' : ''}`;
+  }
+  if (command === 'contestar') {
+    await answerAsOwner();
+    return '🧪 Listo, como si hubieras contestado: me quedo callado con ese contacto y sale de *pendientes*. Escribe algo para comprobarlo, o *probar* para empezar de cero.';
+  }
+  return null;
+}
+
+/** `message` lleva el contenido original, para reconocer botones y archivos. */
+export async function handleOwnerMessage(sock, jid, text, { mediaLabel = '', message = null } = {}) {
+  const command = normalizeText(text).replace(/[.!]+$/, '');
+  const testing = await isTestActive();
+  const testResponse = await runTestCommand(command, testing);
+  if (testResponse) return sendMessage(sock, jid, { text: testResponse });
+  // En la prueba, "ayuda" es algo que escribiria un contacto.
+  const response = testing && command === 'ayuda' ? null : await run(command);
+  if (testing && !response) {
+    if (text || mediaLabel) await sendAsContact(sock, jid, { text: text || mediaLabel, media: !text, rawMessage: { message } });
+    return;
+  }
   if (response) await sendMessage(sock, jid, { text: response });
 }

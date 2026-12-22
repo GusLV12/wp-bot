@@ -76,6 +76,7 @@ auth/
 # personas que te escribieron al bot. Los archivos se inicializan de forma
 # explícita y no deben commitearse como semilla.
 data/*.json
+*.vcf
 data/reconciliaciones/
 data/respaldos/
 data/wp-bot.lock

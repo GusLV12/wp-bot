@@ -34,6 +34,8 @@ export const env = {
 
   humanModeMinutes: toInt(process.env.HUMAN_MODE_MINUTES, 30),
 
+  messageGroupSeconds: Math.max(0, toInt(process.env.MESSAGE_GROUP_SECONDS, 4)),
+
   ownerPhone: process.env.OWNER_PHONE || '',
   ignoredContacts: process.env.IGNORED_CONTACTS || '',
   businessHours: process.env.BUSINESS_HOURS || '',
@@ -48,6 +50,7 @@ export const env = {
   botSentWarningCount: positiveInt(process.env.BOT_SENT_WARNING_COUNT, 100000),
   botSentShardCacheBytes: positiveInt(process.env.BOT_SENT_SHARD_CACHE_BYTES, 4 * 1024 * 1024),
   botControlFile: process.env.BOT_CONTROL_FILE || join(dirname(process.env.CONVERSATIONS_FILE || 'data/conversations.json'), 'botControl.json'),
+  savedContactsFile: process.env.SAVED_CONTACTS_FILE || join(dirname(process.env.CONVERSATIONS_FILE || 'data/conversations.json'), 'contactos.vcf'),
   identitiesFile: process.env.IDENTITIES_FILE || join(dirname(process.env.CONVERSATIONS_FILE || 'data/conversations.json'), 'identities.json'),
   datasetPointerFile: process.env.DATASET_POINTER_FILE || join(dirname(process.env.CONVERSATIONS_FILE || 'data/conversations.json'), 'activeDataset.json'),
   initMarkerFile: process.env.INIT_MARKER_FILE || join(dirname(process.env.DATASET_POINTER_FILE || join(dirname(process.env.CONVERSATIONS_FILE || 'data/conversations.json'), 'activeDataset.json')), '.wp-bot-initialized.json'),

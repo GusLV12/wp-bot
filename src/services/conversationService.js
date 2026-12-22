@@ -282,6 +282,22 @@ export function clearHumanMode(phone) {
   return getHumanModeActive(phone, Infinity);
 }
 
+export function removeConversation(phone) {
+  return withLock(CONV_LOCK, async () => {
+    const conversations = await loadConversations();
+    if (!Object.hasOwn(conversations, phone)) return;
+    delete conversations[phone];
+    await persist();
+  });
+}
+
+/** El propietario contesto: calla al bot con ese contacto y quita el pendiente. */
+export async function markAnswered(phone, until) {
+  await setHumanMode(phone, until);
+  const pending = (await getConversation(phone)).pending;
+  if (pending) await clearPending(phone, pending.since);
+}
+
 export function getAllConversations() {
   return withLock(CONV_LOCK, async () => structuredClone(await loadConversations()));
 }
