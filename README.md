@@ -1,336 +1,363 @@
-# WhatsApp Personal Developer Assistant
+# Asistente personal de WhatsApp
 
-Asistente personal de WhatsApp para un desarrollador de software. Actúa como filtro inteligente de contactos: detecta oportunidades laborales, proyectos, solicitudes de soporte técnico y asuntos personales **antes** de que lleguen al propietario, usando [Baileys](https://github.com/WhiskeySockets/Baileys) sobre Node.js.
+Bot que atiende por ti a quien te escribe por WhatsApp. Pregunta qué necesita la persona, reúne los datos y te avisa para que respondas tú.
 
-Esta versión usa **únicamente** reglas y palabras clave (sin IA) y persistencia en archivos JSON, pero está diseñada para escalar hacia IA real y bases de datos relacionales sin reescribir la arquitectura.
+- Atiende vacantes, proyectos, soporte técnico y asuntos personales.
+- Funciona con reglas y palabras clave, sin IA.
+- Se queda callado cuando tú contestas a mano.
+- Ignora grupos, estados y canales.
 
----
+Está hecho con Node.js y [Baileys](https://github.com/WhiskeySockets/Baileys), una biblioteca **no oficial**: WhatsApp podría limitar o bloquear el número. No lo uses para mensajes masivos.
 
-## Tabla de contenido
+> **Estado:** probado con mensajes simulados. Falta comprobar los botones y una conversación completa con teléfonos reales, y el despliegue en Azure.
 
-1. [Arquitectura](#arquitectura)
-2. [Flujo funcional](#flujo-funcional)
-3. [Instalación](#instalación)
-4. [Configuración (.env)](#configuración-env)
-5. [Ejecución](#ejecución)
-6. [Menú interactivo y fallback de texto](#menú-interactivo-y-fallback-de-texto)
-7. [Máquina de estados](#máquina-de-estados)
-8. [Modo humano](#modo-humano)
-9. [Captura estructurada de leads](#captura-estructurada-de-leads)
-10. [Resumen diario](#resumen-diario)
-11. [Robustez: locking JSON y reconexión con backoff](#robustez-locking-json-y-reconexión-con-backoff)
-12. [Cómo agregar IA en el futuro](#cómo-agregar-ia-en-el-futuro)
-13. [Cómo migrar a SQLite / PostgreSQL](#cómo-migrar-a-sqlite--postgresql)
-14. [Estructura de carpetas](#estructura-de-carpetas)
+## Contenido
 
----
+1. [Ejemplo de conversación](#ejemplo-de-conversación)
+2. [Instalar y arrancar](#instalar-y-arrancar)
+3. [Configuración](#configuración)
+4. [Uso diario](#uso-diario)
+5. [Problemas comunes](#problemas-comunes)
+6. [Desplegar en Azure](#desplegar-en-azure)
+7. [Para desarrolladores](#para-desarrolladores)
 
-## Arquitectura
-
-El proyecto sigue una arquitectura en capas, pensada para que cada pieza se pueda sustituir de forma aislada:
-
-```
-bot/            -> Integración con Baileys (socket, conexión, recepción de mensajes)
-services/       -> Lógica de negocio (contactos, conversación, intenciones, menús, IA futura)
-templates/      -> Texto y payloads de respuesta, reutilizables y desacoplados de la lógica
-utils/          -> Funciones puras (normalización de texto, fechas, teléfonos, archivos, logging)
-config/         -> Carga y validación de variables de entorno
-data/           -> Persistencia JSON (contactos, contactos desconocidos, conversaciones)
-auth/           -> Credenciales de sesión de WhatsApp (generadas por Baileys, no editar a mano)
-```
-
-**Por qué esta separación:**
-
-- `bot/` solo sabe hablar con Baileys. No contiene reglas de negocio: recibe un evento, lo normaliza (filtra grupos/canales/estados/mensajes propios/vacíos, extrae teléfono/nombre/texto/fecha) y delega a `services/responseService.js`.
-- `services/responseService.js` es el orquestador: decide qué hacer según si el contacto es conocido, en qué estado está su conversación y qué intención se detectó. No sabe nada de Baileys ni de cómo se construye el texto de las respuestas.
-- `services/intentService.js` es el "cerebro" de clasificación. Hoy es 100% reglas; el día que se agregue IA, esto es el único lugar que cambia (o se complementa, ver más abajo).
-- `templates/` nunca contiene lógica, solo construye strings u objetos de mensaje. Esto permite cambiar el copy sin tocar lógica, y reusar las mismas plantillas desde distintos flujos.
-- `services/interactiveMenuService.js` es la única pieza que sabe que existen "menús interactivos" vs "fallback de texto". El resto del sistema solo pide `sendHybridMenu(sock, jid, 'main')` y no le importa cuál de los dos modos terminó usándose.
+Respaldos, recuperación y detalles de los datos: [docs/MANTENIMIENTO.md](docs/MANTENIMIENTO.md).
 
 ---
 
-## Flujo funcional
+## Ejemplo de conversación
 
-```
-Mensaje entrante (Baileys)
-        ↓
-messageHandler.js
-   - ignora grupos, canales, estados, mensajes propios y vacíos
-   - extrae: número, nombre, texto, fecha/hora
-        ↓
-responseService.handleIncomingMessage()
-        ↓
-   ¿Modo humano activo para este número?
-        → sí: se guarda en historial, no se responde automáticamente
-        → no: continúa
-        ↓
-   ¿Contacto conocido?
-        ├── No → se registra en unknownContacts.json y contacts.json
-        │        ↓
-        │   ¿Conversación en estado NEW_CONTACT?
-        │        → sí: enviar menú híbrido (intenta interactivo, si falla usa texto)
-        │        → no: procesar intención de la respuesta
-        │
-        └── Sí → ¿Conversación en estado NEW_CONTACT? (por ejemplo, conocido que
-                  nunca había escrito) → enviar menú híbrido
-                  → si no, procesar intención directamente (sin mostrar menú)
-        ↓
-intentService.detectIntent()
-   - prioriza la respuesta de menú interactivo (rowId) si existe
-   - si no, analiza el texto: número (1-5), palabra clave, o nombre de opción
-        ↓
-   Según intención detectada:
-   - WORK      → estado WORK_LEAD     → responde con CV/GitHub/LinkedIn y pide detalles
-   - PROJECT   → estado PROJECT_LEAD  → pide descripción/tecnologías/fecha/presupuesto
-   - SUPPORT   → estado TECH_SUPPORT  → pide SO/tecnología/error/pasos
-   - PERSONAL  → estado PERSONAL      → pide nombre/motivo
-   - OTHER     → estado OTHER         → pide descripción breve
-   - HUMAN     → estado HUMAN_MODE    → avisa que se conectará con una persona
-   - UNKNOWN / GREETING → reenvía el menú híbrido
-```
+> **Ana:** Hola
+>
+> **Bot:** Hola, Ana 👋 Soy el asistente virtual de **Gustavo**. […] ¿En qué te puedo ayudar?
+> `Vacante` `Proyecto` `Soporte` `Personal` `Hablar con Gustavo`
+>
+> **Ana:** *toca* `Proyecto`
+>
+> **Bot:** Paso 1 de 4. ¿Qué necesitas?
+> `Sitio web` `Aplicación` `Automatización` `Otro`
+>
+> *… descripción, plazo y presupuesto …*
+>
+> **Bot:** Esto es lo que anoté: […] ¿Es correcto?
+> `Confirmar` `Corregir`
+>
+> **Ana:** *toca* `Confirmar`
+>
+> **Bot:** ¡Listo! Registré tu solicitud (proyecto). Gustavo la revisará y te responderá personalmente.
 
-Todo el historial de mensajes (entrantes y salientes) se guarda en `data/conversations.json`, junto con el estado actual de cada conversación.
+En ese momento recibes un aviso con el resumen y un enlace para abrir el chat de Ana.
 
 ---
 
-## Instalación
+## Instalar y arrancar
 
-Requisitos: Node.js 20+ y `pnpm`.
+Necesitas [Node.js](https://nodejs.org) 22.18 o superior (se recomienda 24) y pnpm 11. Con pnpm 9 la instalación falla.
+
+**1. Instala pnpm y descarga el proyecto**
 
 ```bash
-# Instalar pnpm globalmente si no lo tienes
-npm install -g pnpm
-
-# Clonar/entrar al proyecto
-cd whatsapp-personal-assistant
-
-# Instalar dependencias
+npm install -g pnpm@11
+git clone https://github.com/GusLV12/wp-bot.git
+cd wp-bot
 pnpm install
+```
 
-# Crear tu archivo de configuración local
+**2. Crea tu configuración**
+
+```bash
 cp .env.example .env
 ```
 
-Edita `.env` con tus datos reales (nombre, enlaces de CV/GitHub/LinkedIn, etc.).
+Edita `.env`. Antes de encender el bot, llena al menos `OWNER_NAME`; consulta [Configuración](#configuración). Para que el bot no les responda a tus conocidos, agrega también [tu agenda](#no-responder-a-tus-contactos-guardados).
 
----
+**3. Crea los archivos de datos** (solo la primera vez)
 
-## Configuración (.env)
+```bash
+pnpm init-data --new
+```
 
-| Variable | Descripción |
-|---|---|
-| `OWNER_NAME` | Nombre del propietario, usado en los mensajes del bot |
-| `CV_URL`, `GITHUB_URL`, `LINKEDIN_URL` | Enlaces enviados en el flujo de Trabajo/Reclutamiento |
-| `AUTH_FOLDER` | Carpeta donde Baileys guarda la sesión (`auth/` por defecto) |
-| `LOG_LEVEL` | Nivel de log de Pino (`info`, `debug`, etc.) |
-| `HUMAN_MODE_MINUTES` | Minutos que el bot permanece en silencio tras una respuesta manual |
-| `OWNER_PHONE` | Número del propietario (sin `+`) destinatario del resumen diario. Si está vacío, se usa el JID propio del bot |
-| `DAILY_SUMMARY_HOUR` | Hora local (0–23) en la que se envía el resumen diario. `-1` para deshabilitar |
-| `CONTACTS_FILE`, `UNKNOWN_CONTACTS_FILE`, `CONVERSATIONS_FILE` | Rutas de los archivos JSON de persistencia |
-| `ENABLE_INTERACTIVE_MENU` | `true`/`false`, habilita o deshabilita el intento de menú interactivo |
-| `AI_PROVIDER`, `OPENAI_API_KEY`, `AZURE_OPENAI_KEY`, `AZURE_OPENAI_ENDPOINT`, `GEMINI_API_KEY`, `OLLAMA_BASE_URL` | Reservadas para integraciones de IA futuras, no usadas en esta versión |
+Si ya tenías datos de una versión anterior, consulta [Inicialización de datos](docs/MANTENIMIENTO.md#inicialización-de-datos).
 
----
-
-## Ejecución
+**4. Arranca el bot**
 
 ```bash
 pnpm start
 ```
 
-1. Se mostrará un código QR en la terminal.
-2. Escanéalo desde WhatsApp (Dispositivos vinculados → Vincular un dispositivo).
-3. La sesión se guarda en `auth/`, por lo que no necesitarás escanear el QR de nuevo salvo que cierres sesión manualmente.
-4. El bot se reconecta automáticamente ante caídas de red. Si el log indica "Sesión cerrada (logout)", borra la carpeta `auth/` y vuelve a ejecutar `pnpm start` para generar un nuevo QR.
+**5. Vincula tu WhatsApp**
 
-Para desarrollo con reinicio automático ante cambios:
+En el teléfono abre **Dispositivos vinculados → Vincular un dispositivo** y escanea el QR de la terminal. Solo se hace una vez. No compartas el QR: da acceso a tu cuenta.
 
-```bash
-pnpm dev
+Para comprobar que funciona, escribe `estado` en tu propio chat ("Mensaje a ti mismo"). Detén el bot con `Ctrl+C`.
+
+> Si las dependencias ya están instaladas, puedes arrancar sin pnpm: `node src/index.js`.
+
+---
+
+## Configuración
+
+Todo se configura en `.env`. Reinicia el bot después de cambiarlo.
+
+### Lo que conviene llenar
+
+| Variable | Para qué sirve | Ejemplo |
+|---|---|---|
+| `OWNER_NAME` | Tu nombre en los mensajes | `Gustavo` |
+| `IGNORED_CONTACTS` | Números sueltos a los que el bot nunca responde. Para toda tu agenda, usa [`contactos.vcf`](#no-responder-a-tus-contactos-guardados) | `5215512345678,5215587654321` |
+| `OWNER_PHONE` | Otro número tuyo para recibir avisos y enviar comandos. Vacío: se usa el chat contigo mismo, donde WhatsApp puede no notificar | `5215511112222` |
+| `CV_URL`, `GITHUB_URL`, `LINKEDIN_URL` | Enlaces para quien ofrece una vacante. Se omiten si están vacíos o tienen el valor de ejemplo | `https://…` |
+| `ENABLE_INTERACTIVE_MENU` | `true`: botones. `false` (predeterminado): solo texto numerado | `true` |
+| `BUSINESS_HOURS` | Horario en que contestas. Vacío: sin aviso | `9-18` o `9:30-19:00` |
+| `BUSINESS_DAYS` | Días de ese horario: 1 = lunes, 7 = domingo | `1-5` |
+| `HUMAN_MODE_MINUTES` | Minutos de silencio cuando contestas tú (30) | `30` |
+| `MESSAGE_GROUP_SECONDS` | Segundos que espera por si la persona sigue escribiendo (4). `0`: responde a cada mensaje | `4` |
+| `DAILY_SUMMARY_HOUR` | Hora del resumen diario (21). `-1` lo desactiva | `21` |
+
+Escribe los teléfonos con código de país y sin `+`. En México se aceptan 52 y 521.
+
+<details>
+<summary><strong>Variables avanzadas</strong> (normalmente no hay que tocarlas)</summary>
+
+| Variable | Descripción |
+|---|---|
+| `LOG_LEVEL` | Detalle de los logs: `info`, `debug`, etc. |
+| `PORT` | Puerto del servidor de estado (3000) |
+| `TZ` | Zona horaria del resumen y del horario; por defecto, la del sistema |
+| `AUTH_FOLDER` | Carpeta de la sesión de WhatsApp (`auth`) |
+| `CONTACTS_FILE`, `UNKNOWN_CONTACTS_FILE`, `CONVERSATIONS_FILE` | Rutas de contactos y conversaciones |
+| `IDENTITIES_FILE` | Relación entre teléfonos y códigos internos de WhatsApp (LID) |
+| `BOT_SENT_FILE` | Identificadores de los mensajes enviados por el bot |
+| `SAVED_CONTACTS_FILE` | Agenda exportada (`.vcf`). Vacío: `contactos.vcf` junto a los datos |
+| `BOT_CONTROL_FILE` | Estado de la pausa general |
+| `DATASET_POINTER_FILE`, `INIT_MARKER_FILE`, `INSTANCE_LOCK_FILE` | Referencia a los datos activos, marcador de inicialización y bloqueo |
+| `CONVERSATIONS_WARNING_BYTES` | Tamaño del archivo de conversaciones que genera un aviso (64 MiB) |
+| `BOT_SENT_WARNING_COUNT` | Cantidad aproximada de identificadores que genera un aviso (100000) |
+| `BOT_SENT_SHARD_CACHE_BYTES` | Tamaño desde el que una partición se lee sin cargarla completa (4 MiB) |
+| `AI_PROVIDER`, `OPENAI_API_KEY`, `AZURE_OPENAI_KEY`, `AZURE_OPENAI_ENDPOINT`, `GEMINI_API_KEY`, `OLLAMA_BASE_URL` | Reservadas para IA; hoy no se usan |
+
+Los archivos sin ruta propia se guardan junto a `CONVERSATIONS_FILE`.
+
+</details>
+
+---
+
+## Uso diario
+
+### Comandos desde tu WhatsApp
+
+Escríbelos en tu propio chat o desde `OWNER_PHONE`. Cualquier otro texto se ignora, así que puedes seguir usando ese chat para notas.
+
+| Comando | Qué hace |
+|---|---|
+| `pendientes` | Muestra a quién no has contestado |
+| `listo 2` | Quita el número 2 de la última lista mostrada |
+| `pausar` | Deja de responder a todos |
+| `activar` | Vuelve a responder |
+| `estado` | Dice si está activo y cuántos pendientes hay |
+| `probar` | Empieza una [prueba](#probar-el-bot-tú-mismo) |
+| `ayuda` | Muestra los comandos |
+
+La pausa se conserva aunque reinicies el bot. Mientras dura, los mensajes se guardan y quien escribe queda como pendiente.
+
+### Probar el bot tú mismo
+
+Escribe `probar` en tu propio chat. Desde ese momento el bot te trata como a alguien que te escribe por primera vez, aunque esté en pausa:
+
+1. Escribe `Hola` y sigue la conversación con números, texto, botones o imágenes.
+2. `contestar` simula que tú le respondes a esa persona.
+3. `probar` empieza de cero.
+4. `terminar` sale y borra los datos de la prueba.
+
+La prueba termina sola tras 30 minutos sin uso. Para que nadie más reciba respuestas mientras pruebas, escribe antes `pausar`. En ese chat todos los mensajes son tuyos, así que WhatsApp puede no dejarte tocar los botones: responde con el número.
+
+### Cuándo se calla el bot
+
+- **Contestas tú a alguien:** no le responde durante `HUMAN_MODE_MINUTES`.
+- **Alguien pide hablar contigo:** te avisa y guarda el mismo silencio con esa persona.
+- **Escribes `pausar`:** no responde a nadie hasta que escribas `activar`.
+- **La persona está en tu agenda o en `IGNORED_CONTACTS`:** no le responde ni guarda sus mensajes.
+
+### No responder a tus contactos guardados
+
+WhatsApp solo le comparte al bot una parte de tus contactos, así que la agenda se le da en un archivo:
+
+1. En tu teléfono, exporta los contactos como vCard (`.vcf`). En Android: Contactos → Exportar. También sirve [contacts.google.com](https://contacts.google.com) → Exportar → vCard.
+2. Guarda el archivo como `data/contactos.vcf`.
+3. Escribe `estado` en tu propio chat: dirá a cuántos números no responde.
+
+No hace falta reiniciar. Cuando guardes a alguien nuevo, vuelve a exportar y reemplaza el archivo. Sin él, el bot les responde a todos. El archivo queda fuera de Git.
+
+### Avisos y pendientes
+
+Recibes un aviso cuando alguien confirma una solicitud o pide hablar contigo. Esa persona queda en `pendientes` hasta que le contestas.
+
+El bot solo ve tu respuesta si está encendido. Si contestaste con el bot apagado, usa `listo` y el número.
+
+### Resumen diario
+
+A la hora de `DAILY_SUMMARY_HOUR` recibes los contactos nuevos, las conversaciones del día por tema y a quienes llevan más de 24 horas sin respuesta. Si no hay nada que contar, no se envía. Tampoco se envía si el bot está desconectado a esa hora.
+
+### Qué puede hacer la persona que escribe
+
+- Tocar un botón, o responder con el número o el nombre de la opción.
+- Escribir `menú`, `inicio`, `volver` o `cancelar` para empezar de nuevo.
+- Agregar una nota antes de confirmar, o tocar **Corregir** para repetir las preguntas.
+- Enviar imágenes, audios o documentos: el bot los anota y pide seguir por escrito. No los descarga; quedan en el chat.
+
+Si deja las preguntas a medias más de 24 horas, el bot vuelve a mostrar el menú.
+
+### Limitaciones
+
+- Los mensajes seguidos se toman como uno solo si llegan con menos de `MESSAGE_GROUP_SECONDS` de diferencia; con pausas más largas, cada uno cuenta como una respuesta.
+- El horario no contempla días festivos ni turnos que crucen la medianoche.
+- Si WhatsApp solo entrega el código interno (LID) de alguien, el bot puede no reconocerlo como ignorado.
+
+---
+
+## Problemas comunes
+
+| Qué ves | Qué hacer |
+|---|---|
+| `pnpm` no se reconoce | Instálalo con `npm install -g pnpm@11`, o arranca con `node src/index.js` |
+| `INITIALIZATION_REQUIRED` | Falta crear los datos: `pnpm init-data --new`. Si ya tenías datos, **no** lo uses y revisa [Inicialización de datos](docs/MANTENIMIENTO.md#inicialización-de-datos) |
+| "Ya hay un bot o una herramienta en uso" | Cierra el otro bot. Si se cerró de golpe, espera 5 minutos y arráncalo otra vez; tardará unos 45 segundos más. Si continúa, consulta [Bloqueo de instancia](docs/MANTENIMIENTO.md#bloqueo-de-instancia) |
+| "Sesión cerrada (logout)" | Detén el bot, borra la carpeta `auth/`, arráncalo y escanea el QR nuevo |
+| Está encendido, pero no responde | Escribe `estado`. Si está en pausa, escribe `activar`. Revisa también si contestaste tú hace poco o si el número está ignorado |
+| No aparecen los botones | Revisa `ENABLE_INTERACTIVE_MENU=true`. Mientras tanto se puede responder con el número |
+| No llegan los avisos | Si `OWNER_PHONE` está vacío, búscalos en el chat contigo mismo |
+| Un mensaje quedó sin respuesta tras un fallo | El bot no lo reintenta, para no responder dos veces. Consulta [Recibos de mensajes](docs/MANTENIMIENTO.md#recibos-de-mensajes) |
+
+---
+
+## Desplegar en Azure
+
+> Preparado, pero sin probar en Azure. Un push a `main` despliega automáticamente: completa antes la prueba local con otra cuenta.
+
+El pipeline usa Node 24 y pnpm 11, e incluye las dependencias en el paquete. Confirma que tu región ofrece esa versión con `az webapp list-runtimes --os linux`.
+
+**1. Configura el App Service**
+
+- Activa **Always On**; sin él, el bot puede detenerse por inactividad.
+- Usa **una sola instancia**, sin escalado automático.
+- Si usas **Health check**, apunta a `/`. No uses `/ready`: responde 503 mientras se vincula la cuenta y Azure podría reiniciar el bot.
+
+**2. Agrega las variables** en Application Settings, además de las de tu `.env`. Los datos deben quedar fuera de `/home/site/wwwroot`, porque un despliegue puede reemplazar esa carpeta:
+
+```
+AUTH_FOLDER=/home/wp-bot/auth
+CONTACTS_FILE=/home/wp-bot/data/contacts.json
+UNKNOWN_CONTACTS_FILE=/home/wp-bot/data/unknownContacts.json
+CONVERSATIONS_FILE=/home/wp-bot/data/conversations.json
+TZ=America/Mexico_City
 ```
 
----
+Sin `TZ`, el resumen y el horario usan UTC.
 
-## Menú interactivo y fallback de texto
+**3. Crea los datos una sola vez**, por SSH y con esas variables:
 
-El sistema implementa un **menú híbrido** mediante `src/services/interactiveMenuService.js`:
+```bash
+node src/tools/initializeData.js --new
+```
 
-1. **Intento interactivo**: se construye un mensaje de tipo lista (clickeable) desde `src/templates/interactiveMenuTemplates.js` y se envía con `sock.sendMessage()`. Cada opción tiene un `rowId` estable (ej. `menu_main_1`).
-2. **Detección de fallo**: si `ENABLE_INTERACTIVE_MENU=false`, o si `sock.sendMessage()` lanza una excepción (el cliente no soporta listas, error de red, etc.), el servicio lo captura y registra el motivo con Pino.
-3. **Fallback automático**: en caso de fallo, se envía inmediatamente el menú en texto plano definido en `src/templates/menuTemplates.js` (la tabla con las 5 opciones).
-4. **Procesamiento de la respuesta**: cuando el usuario responde,
-   - si la respuesta es una selección de lista (`listResponseMessage`) o de botones (`buttonsResponseMessage`/`templateButtonReplyMessage`), `interactiveMenuService.extractInteractiveRowId()` obtiene el `rowId` directamente.
-   - si la respuesta es texto plano (número, palabra clave o nombre de la opción), `intentService.detectIntentFromText()` la interpreta.
-   - `intentService.detectIntent()` prioriza la respuesta interactiva, y cae a texto si no hay una.
+**4. Vincula la cuenta** con el QR que aparece en los logs. Trátalo como información sensible. No copies `auth/` a Azure mientras el bot local use la misma sesión.
 
-Esto garantiza que el bot **nunca depende exclusivamente** de que el menú interactivo funcione: cualquier dispositivo, versión de WhatsApp o cliente puede seguir usando el bot respondiendo con texto.
+Si una versión nueva arranca antes de que termine la anterior, se rechaza y Azure debe reintentarla. Tras un cierre forzado, el bloqueo se reemplaza después de 5 minutos.
 
 ---
 
-## Máquina de estados
+## Para desarrolladores
 
-Cada conversación (identificada por número de teléfono) tiene un estado persistido en `data/conversations.json`:
+### Comandos
 
-- `NEW_CONTACT` — contacto recién creado, aún no se le mostró el menú.
-- `WAITING_REASON` — se envió el menú, se espera que elija una opción.
-- `WORK_LEAD` — eligió Trabajo/Reclutamiento, se le pidió empresa/modalidad/salario/stack.
-- `PROJECT_LEAD` — eligió Proyecto/Cotización, se le pidió descripción/tecnologías/fecha/presupuesto.
-- `TECH_SUPPORT` — eligió Soporte Técnico, se le pidió SO/tecnología/error/pasos.
-- `PERSONAL` — eligió Asunto Personal, se le pidió nombre/motivo.
-- `OTHER` — eligió Otro, se le pidió una descripción breve.
-- `HUMAN_MODE` — se detectó intención de hablar con una persona; las respuestas automáticas se suspenden.
+| Comando | Uso |
+|---|---|
+| `pnpm dev` | Reinicia el bot al cambiar el código |
+| `pnpm test` | Ejecuta las pruebas locales, sin conectar a WhatsApp (la carpeta `test/` puede no estar publicada) |
+| `pnpm recovery` | Respalda, verifica y restaura los datos |
+| `pnpm review-messages` | Revisa mensajes con resultado incierto |
+| `pnpm reconcile` | Une dos registros de la misma persona |
+| `pnpm recover-operation` | Completa una escritura interrumpida |
+| `pnpm migrate-ids` | Actualiza el registro de mensajes enviados de una versión antigua |
 
-La transición de estados vive en `src/services/conversationService.js` (estado) y `src/services/responseService.js` (decide a qué estado pasar según la intención detectada).
+Las herramientas de datos se usan con el bot detenido; consulta [docs/MANTENIMIENTO.md](docs/MANTENIMIENTO.md).
 
----
+### Qué editar para…
 
-## Modo humano
+| Cambio | Archivo |
+|---|---|
+| Preguntas y opciones de cada tema | `src/templates/flowTemplates.js` |
+| Menú, saludo y despedidas | `src/templates/menuTemplates.js` |
+| Palabras clave de cada tema | `src/services/intentService.js` |
+| Comandos del propietario | `src/services/ownerCommands.js` |
+| Contenido del resumen diario | `src/services/summaryService.js` |
 
-Implementado en `src/services/humanModeService.js`. Su propósito: si el propietario responde manualmente a un contacto desde su propio WhatsApp, el bot debe quedarse en silencio para ese número durante `HUMAN_MODE_MINUTES` (30 por defecto), evitando respuestas automáticas duplicadas o contradictorias.
+Cada botón admite 20 caracteres y cada mensaje, 10 botones.
 
-El modo humano se activa de dos formas:
+### Recorrido de un mensaje
 
-1. **Automática (recomendada)**: cuando el propietario responde manualmente a un contacto desde otro dispositivo vinculado, Baileys emite un evento `messages.upsert` con `key.fromMe = true`. `messageHandler.js` distingue ese mensaje del eco del propio bot consultando `botSentTracker`: si el ID *no* fue enviado por el bot, sabe que es una respuesta manual y llama a `humanModeService.activateHumanMode(phone)`.
-2. **Explícita**: cuando el contacto escribe "humano" / "hablar con una persona", `intentService` devuelve la intención `HUMAN` y se pasa a estado `HUMAN_MODE`.
+```
+WhatsApp
+  ↓
+messageHandler      descarta grupos, estados, canales e ignorados
+  ↓                 detecta tus comandos y tus respuestas manuales
+responseService     ¿contestaste tú hace poco o hay pausa? → guarda y calla
+  ↓                 ¿es su primer mensaje?                 → muestra el menú
+  ↓                 ¿pide hablar contigo?                  → te avisa y calla
+  ↓                 ¿hay una pregunta pendiente?           → toma la respuesta
+intentService       si no, detecta el tema y empieza sus preguntas
+```
 
-En ambos casos, durante los siguientes `HUMAN_MODE_MINUTES` minutos el bot guarda los mensajes en el historial pero no responde automáticamente a ese contacto.
+### Carpetas
 
----
+```
+src/
+├── index.js       arranque y reconexión
+├── bot/           conexión con WhatsApp, recepción y envío de mensajes
+├── services/      lógica: conversaciones, preguntas, avisos, comandos, resumen
+├── templates/     textos y preguntas
+├── tools/         herramientas de mantenimiento (pnpm recovery, reconcile…)
+├── config/        variables de entorno y comprobación de los datos
+└── utils/         archivos, bloqueos, fechas, teléfonos y logs
+docs/              guía de mantenimiento
+data/              contactos y conversaciones (no se sube a Git)
+auth/              sesión de WhatsApp (no se sube a Git)
+```
 
-## Captura estructurada de leads
+### Estados de una conversación
 
-Cuando una conversación está en estado `WORK_LEAD`, `PROJECT_LEAD` o `TECH_SUPPORT`, los mensajes entrantes pasan por `src/services/leadCaptureService.js` antes de la respuesta. Este servicio extrae con regex/heurísticas datos relevantes y los guarda en el campo `leadData` del contacto en `data/contacts.json`:
+Se guardan en `data/conversations.json`:
 
-- **WORK_LEAD**: modalidad (remoto/híbrido/presencial), salario (USD/MXN/EUR, formato "80k"), stack tecnológico mencionado.
-- **PROJECT_LEAD**: presupuesto, stack, fecha límite (incluye palabras como "urgente"/"asap").
-- **TECH_SUPPORT**: tecnología/lenguaje utilizado.
+| Estado | Significado |
+|---|---|
+| `NEW_CONTACT` | Todavía no ha recibido el menú |
+| `WAITING_REASON` | Recibió el menú y falta que elija |
+| `WORK_LEAD`, `PROJECT_LEAD`, `TECH_SUPPORT`, `PERSONAL`, `OTHER` | Eligió un tema; el campo `flow` guarda el avance de las preguntas |
+| `HUMAN_MODE` | El bot está callado con esa persona |
 
-Ejemplo de `leadData` resultante:
+Las respuestas confirmadas se guardan en el campo `leadData` de `data/contacts.json`. Además, `leadCaptureService.js` busca en los mensajes modalidad, salario, presupuesto, tecnologías y plazos:
 
 ```json
 {
   "phone": "5215551111111",
-  "name": "Recruiter ACME",
+  "name": "Reclutadora ACME",
   "leadData": {
-    "modality": "remoto",
+    "company": "ACME, desarrollador backend",
+    "modality": "Remoto",
     "salary": "USD 80k",
-    "stack": ["node", "react", "postgres"],
-    "category": "WORK_LEAD",
-    "updatedAt": "..."
+    "stack": ["node", "react"],
+    "category": "WORK_LEAD"
   }
 }
 ```
 
-Esto permite, en el futuro, exportar leads a CSV, ordenarlos por presupuesto/salario, o alimentarlos a un dashboard sin volver a parsear los mensajes originales.
+### Estado del proceso y logs
 
----
+- `/` responde si el proceso está vivo. `/ready` responde 200 si WhatsApp está conectado y los datos están íntegros, o 503 si no. Ninguno demuestra que los mensajes se estén entregando.
+- Los logs de la aplicación omiten teléfonos, nombres y textos, y los de Baileys están desactivados. El QR y las herramientas de mantenimiento sí muestran información sensible.
+- Al arrancar se consulta la versión actual de WhatsApp Web. Si falla, se usa la incluida en Baileys, que podría estar desactualizada.
 
-## Resumen diario
+### Ampliaciones
 
-A la hora configurada en `DAILY_SUMMARY_HOUR` (por defecto 21:00 local), `src/services/summaryService.js` envía un resumen al propietario con:
-
-- Total de contactos nuevos del día.
-- Total de conversaciones activas del día.
-- Desglose por categoría (Trabajo, Proyecto, Soporte, Personal, Otro, Modo humano).
-- Por cada contacto del bucket, sus datos estructurados (modalidad, salario, stack, deadline, etc.).
-
-El resumen se envía al número configurado en `OWNER_PHONE`, o si está vacío, al propio JID del bot (`sock.user.id`). Si `DAILY_SUMMARY_HOUR=-1` el resumen queda deshabilitado. Si no hay actividad relevante del día, el envío se omite silenciosamente.
-
----
-
-## Robustez: locking JSON y reconexión con backoff
-
-- **Locking por archivo**: `src/utils/mutex.js` implementa un mutex async por clave; `fileUtils.js` lo usa para serializar lecturas/escrituras del mismo JSON, y los servicios (`contactService`, `conversationService`) lo usan a nivel de operación de negocio para evitar pisar cambios cuando llegan dos mensajes simultáneos del mismo contacto.
-- **Reconexión con backoff exponencial**: `connectionHandler.js` calcula el siguiente delay como `min(60s, 1s * 2^n)` + jitter aleatorio, e incrementa `n` en cada caída. Al abrirse la conexión correctamente, el contador se resetea a 0.
-
----
-
-## Cómo agregar IA en el futuro
-
-`src/services/aiService.js` es un placeholder intencional: hoy solo expone `isAiEnabled()`, `classifyIntent()` y `generateReply()`, que no hacen nada (devuelven `null`).
-
-Para integrar IA sin romper la arquitectura actual:
-
-1. Implementa la llamada real al proveedor elegido (Ollama, OpenAI, Azure OpenAI o Gemini) dentro de `classifyIntent()` / `generateReply()`, usando las variables de entorno ya reservadas en `.env.example` (`AI_PROVIDER`, `OPENAI_API_KEY`, etc.).
-2. En `src/services/intentService.js`, usa la IA como **capa complementaria**, no como reemplazo: por ejemplo, solo invoca `aiService.classifyIntent()` cuando `detectIntentFromText()` devuelva `UNKNOWN`, y solo confía en el resultado de la IA si supera cierto umbral de confianza.
-3. En `src/services/responseService.js`, podrías usar `aiService.generateReply()` para generar una respuesta personalizada según el historial (`conversationService.getConversation()` ya expone `history`), en lugar de las plantillas estáticas, sin tocar la máquina de estados.
-
-Esto mantiene el flujo basado en reglas como base confiable, y la IA como una mejora opcional y aislada.
-
----
-
-## Cómo migrar a SQLite / PostgreSQL
-
-La persistencia actual vive completamente detrás de tres módulos:
-
-- `src/services/contactService.js` (contactos conocidos y desconocidos)
-- `src/services/conversationService.js` (estado y historial de conversación)
-- `src/utils/fileUtils.js` (lectura/escritura de JSON)
-
-Para migrar:
-
-1. Crea un nuevo módulo de acceso a datos (por ejemplo `src/services/db/sqliteClient.js` o `src/services/db/postgresClient.js`) que exponga las mismas funciones async que hoy usan `readJson`/`writeJson`: `getContact`, `addKnownContact`, `getConversation`, `setState`, `appendHistory`, etc.
-2. Sustituye las llamadas a `readJson`/`writeJson` dentro de `contactService.js` y `conversationService.js` por llamadas SQL equivalentes (`SELECT ... WHERE phone = ?`, `INSERT INTO contacts ...`, `UPDATE conversations SET state = ...`).
-3. No es necesario tocar `responseService.js`, `intentService.js`, `interactiveMenuService.js` ni la capa `bot/`: todos consumen los servicios por su contrato (nombres de función y forma de los objetos retornados), no por cómo están implementados.
-4. Para PostgreSQL/Azure SQL, se recomienda introducir un pool de conexiones (`pg` o `mssql`) inicializado una sola vez en `src/config/`, y exponerlo a los servicios de datos de la misma forma en que hoy se expone `env`.
-
-Esta separación es la razón por la que `contactService.js` y `conversationService.js` no reciben nunca un objeto `sock` ni saben nada de Baileys: son una capa de datos pura.
-
----
-
-## Estructura de carpetas
-
-```
-whatsapp-personal-assistant/
-│
-├── package.json
-├── pnpm-lock.yaml
-├── .env.example
-├── .gitignore
-├── README.md
-│
-├── auth/                          # Sesión de WhatsApp (generada por Baileys)
-│
-├── data/
-│   ├── contacts.json
-│   ├── unknownContacts.json
-│   └── conversations.json
-│
-└── src/
-    ├── index.js
-    │
-    ├── config/
-    │   └── env.js
-    │
-    ├── bot/
-    │   ├── whatsappClient.js
-    │   ├── connectionHandler.js
-    │   ├── messageHandler.js
-    │   └── sendMessage.js
-    │
-    ├── services/
-    │   ├── contactService.js
-    │   ├── conversationService.js
-    │   ├── intentService.js
-    │   ├── responseService.js
-    │   ├── interactiveMenuService.js
-    │   ├── humanModeService.js
-    │   ├── leadCaptureService.js
-    │   ├── summaryService.js
-    │   ├── botSentTracker.js
-    │   └── aiService.js
-    │
-    ├── templates/
-    │   ├── menuTemplates.js
-    │   ├── interactiveMenuTemplates.js
-    │   ├── workTemplates.js
-    │   └── supportTemplates.js
-    │
-    └── utils/
-        ├── logger.js
-        ├── normalizeText.js
-        ├── phoneUtils.js
-        ├── fileUtils.js
-        ├── mutex.js
-        └── dateUtils.js
-```
+- **IA:** `src/services/aiService.js` está preparado, pero vacío. Conviene usarla solo cuando `detectIntentFromText()` devuelva `UNKNOWN`, y mantener las reglas como base. Enviaría mensajes de tus contactos a otro servicio.
+- **Base de datos:** el acceso a contactos y conversaciones está en `contactService.js`, `conversationService.js` y `contactTransaction.js`. También habría que adaptar la validación de `src/config/` y las herramientas de `src/tools/`, que trabajan con los archivos JSON.
